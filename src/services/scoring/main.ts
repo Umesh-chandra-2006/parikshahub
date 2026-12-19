@@ -22,7 +22,7 @@ import { currentTrace } from '../../lib/trace.js';
 import { QUESTIONS } from '../../lib/omr.js';
 import { keys, marks, normalisations, publications, scores, sheets } from './schema.js';
 import { DROPPED, explainChange } from './rules.js';
-import { meritHashSql } from './normalise.js';
+import { currentInputs, meritHashSql } from './normalise.js';
 
 const JOB = 500;
 const SHIFT_LOCK = 7400;
@@ -84,8 +84,12 @@ export async function main(): Promise<void> {
     ).rows;
     const [norm] = await db.select().from(normalisations).orderBy(desc(normalisations.version)).limit(1);
     const pubs = await db.select().from(publications).orderBy(asc(publications.revision));
-    const current = norm && perShift.every((s: any) => norm.keyVersions[String(s.shift)] === s.keyVersion && s.unread === 0 && s.scored === s.sheets);
-    return { perShift, latestNormalisation: norm ? { ...norm } : null, latestNormalisationIsCurrent: !!current, publications: pubs };
+    const { n: allSheets } = (await db.execute(sql`select count(*)::int as n from sheets`)).rows[0] as { n: number };
+    const complete = allSheets === perShift.reduce((t: number, s: any) => t + s.sheets, 0) && perShift.every((s: any) => s.unread === 0 && s.scored === s.sheets);
+    // Current means computed on exactly today's inputs, not merely on the same key versions.
+    const now = await currentInputs(async (q) => (await db.execute(sql.raw(q))).rows);
+    const current = !!norm && complete && norm.inputHash === now.inputHash;
+    return { perShift, latestNormalisation: norm ? { ...norm } : null, latestNormalisationIsCurrent: current, publications: pubs };
   }
 
   app.get('/admin/scoring/status', requireRole('controller', 'reviewer', 'subject_expert'), h(async (_req, res) => res.json(await status())));

@@ -17,6 +17,18 @@ const LOCK = 7300;
 
 export type NormaliseResult = { status: 'computed'; version: number } | { status: 'waiting'; reason: string } | { status: 'unchanged' | 'busy' };
 
+const SCORED = `${LATEST}, cur as (select sc.* from scores sc join latest k on k.shift = sc.shift and k.version = sc.key_version)`;
+
+// The exact inputs of a normalisation: the latest key version of every shift
+// and every scored sheet's raw mark against it. A normalisation is current
+// only if it was computed on these inputs (status and the publication gate
+// check this, so a sheet scored after the last run makes it stale at once).
+export async function currentInputs(query: (q: string) => Promise<any[]>): Promise<{ keyVersions: Record<string, number>; inputHash: string }> {
+  const [{ hash }] = await query(`with ${SCORED} select encode(sha256(convert_to(coalesce(string_agg(sheet_id::text || ':' || key_version || ':' || raw_q, ',' order by sheet_id), ''), 'UTF8')), 'hex') as hash from cur`);
+  const keyVersions = Object.fromEntries((await query(`with ${LATEST} select shift, version from latest`)).map((r) => [String(r.shift), r.version as number]));
+  return { keyVersions, inputHash: `${JSON.stringify(keyVersions)}:${hash}` };
+}
+
 export async function maybeNormalise(
   pool: pg.Pool,
   fetchMeritData: (ids: string[]) => Promise<{ candidateId: string; applicationNo: string; dob: string }[]>,
@@ -47,10 +59,7 @@ async function run(conn: pg.PoolClient, fetchMeritData: Parameters<typeof maybeN
   if (s.shiftsWithoutKey > 0) return { status: 'waiting', reason: 'a shift has no answer key yet' };
   if (s.unscored > 0) return { status: 'waiting', reason: `${s.unscored} sheets not scored against the latest key` };
 
-  const scored = `${LATEST}, cur as (select sc.* from scores sc join latest k on k.shift = sc.shift and k.version = sc.key_version)`;
-  const { hash } = await one(`with ${scored} select encode(sha256(convert_to(coalesce(string_agg(sheet_id::text || ':' || key_version || ':' || raw_q, ',' order by sheet_id), ''), 'UTF8')), 'hex') as hash from cur`);
-  const keyVersions = Object.fromEntries((await conn.query(`with ${LATEST} select shift, version from latest`)).rows.map((r) => [String(r.shift), r.version]));
-  const inputHash = `${JSON.stringify(keyVersions)}:${hash}`;
+  const { keyVersions, inputHash } = await currentInputs(async (q) => (await conn.query(q)).rows);
   if ((await conn.query('select 1 from normalisations where input_hash = $1', [inputHash])).rowCount) return { status: 'unchanged' };
 
   // Merit ties need date of birth; fetch it once per candidate from applications.
@@ -67,7 +76,7 @@ async function run(conn: pg.PoolClient, fetchMeritData: Parameters<typeof maybeN
 
   await conn.query('begin');
   try {
-    const statRows = (await conn.query(`with ${scored} select shift, count(*)::int as n, sum(raw_q)::text as sum, sum(raw_q::bigint * raw_q)::text as sumsq from cur group by shift order by shift`)).rows;
+    const statRows = (await conn.query(`with ${SCORED} select shift, count(*)::int as n, sum(raw_q)::text as sum, sum(raw_q::bigint * raw_q)::text as sumsq from cur group by shift order by shift`)).rows;
     const shiftStats: Record<string, { n: number; mean: number; sd: number }> = {};
     const all: Stats = { n: 0, sum: 0n, sumSq: 0n };
     for (const r of statRows) {
@@ -85,7 +94,7 @@ async function run(conn: pg.PoolClient, fetchMeritData: Parameters<typeof maybeN
     );
 
     // Stream the scored sheets, compute normalised marks, write them in batches.
-    await conn.query(`declare marks_in no scroll cursor for with ${scored}
+    await conn.query(`declare marks_in no scroll cursor for with ${SCORED}
       select cur.candidate_id, p.application_no, cur.sheet_id, cur.shift, cur.key_version, cur.raw_q, cur.wrong, p.dob::text as dob
       from cur join profiles p on p.candidate_id = cur.candidate_id order by cur.sheet_id`);
     for (;;) {

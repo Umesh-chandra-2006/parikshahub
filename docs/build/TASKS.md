@@ -19,11 +19,11 @@ Status: `todo`, `doing`, `done`, `blocked`. "done" means proven by a passing tes
 - done: M3 admit cards and QR: scenario 4 PASS (20,000 cards, seed 42, 282b37a)
 - done: M4 scanning and hub simulator: scenario 7 PASS (2,000 sheets, seed 42, 282b37a)
 - done: M5 keys, scoring, normalisation, merit, re-score: scenario 10 PASS (3,000 candidates, seed 42, 282b37a)
-- doing: scenario 2 at 9 lakh with the new seat events (run 50457850889)
-- written: web front end (React + Vite); CI checks that it serves and forwards a candidate's request (e093085)
-- written: seed-demo with cards, sheets and a provisional result; CI runs it at 3,000 (e093085)
+- done: scenario 2 at 9 lakh with the new seat events (282b37a, run 50457850889, 925 s)
+- done: web front end (React + Vite) served and forwarding a candidate's request, checked in CI (e093085, run 50458872495); screens not exercised by a test
+- done: seed-demo with cards, sheets and a provisional result, run in CI at 3,000 (e093085)
 - done: solution document for Minimum (requirements, decisions 16 to 27, DR-9 to DR-16, diagram)
-- written: deployment script `scripts/deploy-local.sh` (not run: needs Docker on the owner's machine)
+- doing: deployment script `scripts/deploy-local.sh`; CI job `deploy-check` runs it from a clean clone and fetches the site through its tunnel URL. Not run on the owner's machine (local Docker down)
 - todo: tag `v1-minimum` once 1, 2, 4, 7 and 10 pass on one commit
 - todo: measure scenario 4 at a larger scale (workflow_dispatch input scale4)
 - todo: measure peak memory during scenario 2

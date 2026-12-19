@@ -48,9 +48,24 @@ export async function main(): Promise<void> {
     return drawSheet(s.answers, { unclear: s.unclear });
   }
 
+  // A real hub resends when the network fails (not on an HTTP error): every
+  // call here is idempotent on the server, keyed by hub, batch and position.
+  async function send(what: string, url: string, init: RequestInit): Promise<Response> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await fetch(url, init);
+      } catch (e) {
+        const cause = (e as { cause?: { code?: string; message?: string } }).cause;
+        if (attempt >= 3) throw new Error(`${what}: network error after ${attempt} attempts: ${cause?.code ?? cause?.message ?? (e as Error).message}`);
+        log.warn('hub send failed, retrying', { what, attempt, cause: cause?.code ?? cause?.message ?? String(e) });
+        await new Promise((r) => setTimeout(r, 200 * attempt));
+      }
+    }
+  }
+
   async function putSheet(b: BatchT, batchId: string, seq: number): Promise<string> {
     const img = b.images[seq];
-    const r = await fetch(`${scanningUrl}/hub/batches/${batchId}/sheets/${seq}`, {
+    const r = await send(`sheet ${seq}`, `${scanningUrl}/hub/batches/${batchId}/sheets/${seq}`, {
       method: 'PUT',
       headers: {
         ...headers(b.hubId),
@@ -95,7 +110,7 @@ export async function main(): Promise<void> {
 
   async function upload(b: BatchT, batchId: string, cutAfter?: number): Promise<Report> {
     const rep: Report = { batchId, sent: 0, outcomes: {}, broken: false, completed: false };
-    const created = await fetch(`${scanningUrl}/hub/batches`, {
+    const created = await send('create batch', `${scanningUrl}/hub/batches`, {
       method: 'POST',
       headers: { ...headers(b.hubId), 'content-type': 'application/json' },
       body: JSON.stringify({ batchId, shift: b.shift, centreId: b.centreId, expected: b.sheets.length }),
@@ -114,7 +129,7 @@ export async function main(): Promise<void> {
       rep.outcomes[outcome] = (rep.outcomes[outcome] ?? 0) + 1;
       rep.sent++;
     }
-    const done = await fetch(`${scanningUrl}/hub/batches/${batchId}/complete`, { method: 'POST', headers: headers(b.hubId) });
+    const done = await send('complete batch', `${scanningUrl}/hub/batches/${batchId}/complete`, { method: 'POST', headers: headers(b.hubId) });
     if (!done.ok) throw new Error(`complete batch: HTTP ${done.status} ${await done.text()}`);
     rep.completed = true;
     reports.push(rep);
