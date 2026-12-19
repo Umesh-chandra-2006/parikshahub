@@ -24,6 +24,9 @@
 | Scenario 4 (repeat) | PASS | 20,000; 20,000 cards generated in 163 s, 123 a second with the kill | 42 | e093085 | CI run 50458872495 | 236 s total |
 | Scenario 7 | PASS | 2,000 sheets, 9 batches, 3 hubs | 42 | 282b37a | CI run 50457850889 | 40 s |
 | Scenario 10 | PASS | 3,000 candidates, 3 shifts | 42 | 282b37a | CI run 50457850889 | 56 s |
+| Scenario 10 | **FAIL** | 3,000 | 42 | 6081218 | CI run 50460235042 | a real bug: status called a normalisation of 1,045 sheets current after the rest were scored; fixed in ba4badc (current = same input hash) |
+| Demo data | **FAIL** | 3,000 | 42 | 6081218 | CI run 50460235042 | the hub simulator gave up on one network error ("fetch failed"); it now resends (ba4badc) |
+| Deploy check | **FAIL** | | | 6081218 | CI run 50460235042 | cause not visible: its annotation was empty (fallback added in ba4badc) |
 | Test-first run | scenarios 4, 7, 10 FAIL as expected | | 42 | c43668d | CI run 50457635036 | the services did not exist yet; the runner timed out waiting for them |
 
 Scenario 2 measured figures (CI runner, `ubuntu-latest`). At 282b37a, with the new seat events: seeding 844 s, publish run 37 s (including writing 900 `seats.allocated` events), verify run 32 s, identical hashes. At 0c9c23c: seeding 1,582 s, publish 29 s, verify 29 s. Seeding time varies between runners.
