@@ -45,9 +45,10 @@ Status: `todo`, `doing`, `done`, `blocked`. "done" means proven by a passing tes
 - done: scenario 18 PASS (3,000, 28b707b and 7c715fd)
 - done: scenario 15 PASS (3,000, 7c715fd; test first at 51f2623)
 - done: scenario 17 PASS (2,000, 7c715fd)
-- doing: scenario 14: written (b18a401); fixes 22131ee, 6c2c754, cd4a1d1; CI pending
-- doing: scenario 8 (3,000 unreadable sheets): written (6ed6525); blocked by the scoring race until cd4a1d1
-- doing: scenario 6 (status checks mid-run): written (e88cf98); 0 failed requests of 75,427, one check failed; changed in 7cb2548
+- done: scenario 14 PASS (3,000, 13345dd, run 50529760679)
+- done: scenario 8 PASS (10,000 sheets, 7cb2548, run 50526947177); two later test-side failures fixed (f372bbc, bc08975)
+- done: scenario 6 PASS (20,000 cards, 2,000 candidates, 7cb2548 and 13345dd); one run saw 1 rise in queue place, cause open
+- todo: one CI run with every scenario green on one commit, then tag v3-outstanding
 - done: race between sheet intake and attendance found and fixed (cd4a1d1); proof pending
 - done: README, openapi.yaml, events.md, solution.md for M8 (343bb82)
 - done: demo site restarted on the new build, URL in README (606c1c8)
