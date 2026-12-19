@@ -2,25 +2,30 @@
 
 ## What works (proven by a passing test)
 
-- **Clean clone to running platform with one command**, in GitHub Actions: Postgres (one database and role per service), Redis, RabbitMQ, MinIO, 3 services, 2 workers and the gateway simulator. `docker compose up -d --wait` took 18 s after the image build.
-- **Scenario 1 (payments): PASS.** The gateway times out on order creation and on payment, then sends the success callback twice, one of them an hour later on the platform clock. Result: one gateway charge, one order, one ledger entry and one `fee.settled` event per applicant. This was tested with both true duplicates (same callback ID) and distinct callback IDs.
-- **Scenario 2 (allocation): PASS at 9 lakh.** No overfill, every ground-floor and scribe need met, and the verify run gives an identical input hash and output hash.
-- **Invariants 1, 2, 3 and 10** pass after each scenario. Invariants 4 to 9 report N/A because their modules are not built yet.
-- **Unit and property tests (8):** allocation rules on a seeded world, determinism, first preferences before second, 200 random small worlds (fast-check), no `Date.now()` in business code, no service importing another, envelope check, webhook signatures.
+- **Clean clone to running platform with one command**, in GitHub Actions: Postgres (one database and role per service), Redis, RabbitMQ, MinIO, 6 services, 6 kinds of worker (card-worker with 2 replicas), 2 simulators and the web front end, 19 containers. `docker compose up -d --wait` took 28 s after the image build (282b37a).
+- **Scenario 1 (payments): PASS.** One gateway charge, one order, one ledger entry and one `fee.settled` per applicant, with true duplicate and distinct callback IDs and a callback an hour late on the platform clock.
+- **Scenario 2 (allocation): PASS at 9 lakh** (re-verified this session at 0c9c23c). No overfill, every ground-floor and scribe need met, identical input and output hashes on the verify run.
+- **Scenario 4 (admit cards): PASS at 20,000 cards.** A card-worker really SIGKILLed itself halfway (crash switch fired once, counted in Redis before the kill). Result: 20,000 current cards, no candidate without one, none with two, 20,001 PDF objects for 20,001 recorded card versions. An urgent reissue made the old QR fail at once and the new one pass; a forged token is refused; the QR check shows no name or date of birth; the candidate downloads their own PDF and an anonymous download gets 401.
+- **Scenario 7 (scanning): PASS at 2,000 sheets.** The connection was cut mid-sheet after 136 of 273 sheets; scanning held exactly 136 and the batch stayed open; resume sent only the 137 missing. The same batch sent again sent nothing; the same sheets under a new batch ID were all recognised as duplicates (272); a different image for a held sheet became one open conflict and did not replace the first. 2,000 sheets, 2,001 image objects (content-addressed), and the bubbles the scan-worker read from every PNG matched what the hub drew (0 of 2,000 differ).
+- **Scenario 10 (revised key): PASS at 3,000 candidates.** Every raw mark, normalised mark and merit rank equals an independent oracle in the runner, on the provisional keys and again on the final keys (0 differ of 3,000). The revised shift's raw marks changed for exactly the 794 sheets the oracle predicts and for none in the other shifts. Normalisation became a new version. Nothing was visible before each announced minute. The candidate sees exactly the changed questions (12, 48, 89, 121) with reasons, the raw change (+2.5) and the normalisation change, and the trace to image hash, key version and normalisation version.
+- **Invariants 1 to 8 and 10** pass after scenarios 4, 7 and 10 where they apply. Invariant 9 is N/A (notifications are M7). Invariants 6 and 7 are checked over scoring's publications; the results read model comes in M6.
+- **Unit and property tests (15):** the 8 from Phase 1, plus: OMR round trip on random sheets, unclear and corrupt images, QR signature and tampering, scoring rules against the oracle on 300 random sheets and keys, change explanations against the oracle, normalisation against the oracle on random cohorts.
 
 ## Test results
 
 | Test | Result | Scale | Seed | Commit | Where | Time |
 |---|---|---|---|---|---|---|
-| Unit + property tests | PASS (8/8) | n/a | fast-check random | 5788f53 | CI, inside the image | 2 s |
-| Scenario 1 | PASS | 20 applicants paying at once | 42 | 5788f53 | CI run 50453040030 | 9 s |
-| Scenario 2 | PASS | 900,000 applicants, 450 centres, 30 districts | 42 | 5788f53 | CI run 50453040030 | 859 s total |
+| Unit + property tests | PASS (15/15) | n/a | fast-check random | 282b37a | CI run 50457850889 | 3 s |
+| Scenario 1 | PASS | 20 applicants paying at once | 42 | 282b37a | CI run 50457850889 | 9 s |
+| Scenario 2 | PASS | 900,000 applicants, 450 centres, 30 districts | 42 | 0c9c23c | CI run 50454773119 | 1,654 s total |
+| Scenario 4 | PASS | 20,000 admit cards, 2 card-workers, one SIGKILLed halfway | 42 | 282b37a | CI run 50457850889 | 169 s total |
+| Scenario 7 | PASS | 2,000 sheets, 9 batches, 3 hubs | 42 | 282b37a | CI run 50457850889 | 40 s |
+| Scenario 10 | PASS | 3,000 candidates, 3 shifts | 42 | 282b37a | CI run 50457850889 | 56 s |
+| Test-first run | scenarios 4, 7, 10 FAIL as expected | | 42 | c43668d | CI run 50457635036 | the services did not exist yet; the runner timed out waiting for them |
 
-Scenario 2 measured figures (CI runner, `ubuntu-latest`):
-- **Seeding** 9 lakh applicants through the public bulk APIs took 804 s. 89,992 had the fee waived and 810,008 paid by challan.
-- **Publish run:** 20 s. Placed 900,000, unplaced 0, nearest-district fallbacks 0.
-- **Verify run:** 19 s, with an identical output hash `a0823d26…b541be`.
-- **Memory** after the run, from `docker stats`: postgres 173 MiB, rabbitmq 161 MiB, minio 62 MiB, each Node service 29 to 34 MiB, allocation-worker 22 MiB (idle after its runs), redis 4 MiB. Total about 580 MiB at rest. The peak during the run was not measured.
+Scenario 2 measured figures (CI runner, `ubuntu-latest`, 0c9c23c): seeding 9 lakh applicants through the public bulk APIs took 1,582 s this time (804 s in the previous session's run, on a different runner); the publish run 29 s and the verify run 29 s, with identical hashes.
+
+Memory after the quick scenarios (282b37a, `docker stats`): about 990 MiB across 19 containers (RabbitMQ 169, Postgres 148, MinIO 86, Redis 4, each Node process 20 to 53 MiB).
 
 ## Decisions (owner's answers, 19 Dec)
 
@@ -37,19 +42,23 @@ Scenario 2 measured figures (CI runner, `ubuntu-latest`):
    - Clock, kills and faults are reviewer-only on the live site, with a one-click demo reset.
 8. The root `PLAN.md` stays local and ignored.
 
-Build decisions made this session are recorded in `docs/solution.md` section 2 (items 11, 13, 14 and 15) and `docs/build/PLAN.md` "Changes to this plan".
+Build decisions are recorded in `docs/solution.md` section 2 (items 11 and 13 to 27) and `docs/build/PLAN.md` "Changes to this plan".
 
 ## Known bugs and limitations
 
-- **Test-first was not followed for M1 and M2.** The scenario tests were written alongside the code, not before it, because no Docker was available to show them failing first. They have since passed in CI, but "fails for the right reason first" was not demonstrated.
-- **The nearest-district fallback path is not exercised at 9 lakh.** The seeded demand matches capacity, so there were 0 fallbacks. The second-preference path is covered by a unit test; the fallback path is covered only by the random property test.
-- Applicants whose fee settles after the published run have no seat yet. They show as `eligibleSinceRun` in the invariant output. To be handled with centre moves in M7.
-- The gateway simulator keeps its state in memory, so a restart loses its record of charges.
-- Tokens use one shared HMAC key across services. Asymmetric signing was deferred.
-- Bulk seeding at 9 lakh takes about 13 minutes, because the challan import settles one applicant at a time.
+- **Test-first, Phase 2:** the scenario tests were committed and run before the services (c43668d, run 50457635036), and failed. The failure was "the service is not running", because the services were written in the same session before that run: a weaker "right reason" than a failing assertion. For M1 and M2 it was not followed at all.
+- **Scenario 4 ran at 20,000 cards, not 9 lakh.** The 9-lakh card run has not been measured.
+- **Seat events at 9 lakh:** scenario 2 now also writes 900 `seats.allocated` events and admit cards ingests them; the first full-scale run of this is CI run 50457850889's scenario-2 job (result pending at this checkpoint).
+- The nearest-district fallback path is not exercised at 9 lakh (0 fallbacks).
+- Applicants whose fee settles after the published run have no seat yet (`eligibleSinceRun`). To be handled with centre moves in M7.
+- The gateway and hub simulators keep their state in memory; a restart loses it.
+- Tokens use one shared HMAC key across services (including service-to-service tokens). Asymmetric signing was deferred.
+- All services use the same MinIO login; buckets are separate per service, but MinIO does not enforce that one service cannot read another's bucket.
+- Scoring knows only sheets scanning has announced. A sheet a hub never uploaded is not visible to scoring; a completeness check against attendance comes with scenario 15.
+- `candidate.photo.changed` has no consumer yet: a photo change does not reissue the card until scenario 5 (M7).
+- Bulk seeding at 9 lakh takes 13 to 26 minutes in CI, because the challan import settles one applicant at a time.
 
 ## Blocked
 
-- **Local Docker on the owner's machine:** Docker Desktop's engine stopped three times during image pulls ("unexpected EOF", then the engine pipe disappears). Docker Hub was also slow (TLS time-outs). Work continues through GitHub Actions. Nothing has been run on the local machine.
-- **The `minio/minio` image is no longer on Docker Hub** (every tag returns 404). This was resolved by using Chainguard's MinIO pinned by digest. Not blocked any more.
-- **Public URL:** not set up yet (Phase 2). It needs the owner's machine with working Docker plus a tunnel.
+- **Local Docker on the owner's machine:** not running at the start of this session (the Docker Desktop engine pipe does not exist). Work continued through GitHub Actions. Nothing has been run on the local machine.
+- **Public URL:** `scripts/deploy-local.sh` is written but has not been run: it needs Docker running on the owner's machine. The owner runs it with `bash scripts/deploy-local.sh`.

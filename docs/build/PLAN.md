@@ -162,3 +162,10 @@ A plain **control room** page shows queue depths, worker health, invariant statu
 6. **Memory:** every container has a limit, sized for the owner's 3.6 GB Docker host. Compose profiles `m1` and `m2` start one module alone, and the committed `.env` makes a plain `up` start everything.
 7. **Deployment:** no cloud server. The platform runs on the owner's machine, with a public URL through a tunnel, set up by one script (Phase 2).
 8. **GitHub Actions is the grader of record** for full-stack and full-scale runs, because local Docker is unreliable on the owner's machine.
+9. **Seats reach admit cards as batch events written inside Postgres** in the publish transaction (`seats.allocated`, 1,000 seats each).
+10. **Admit cards are generated on release**, not automatically when seats arrive: a controller action (`POST /admin/cards/release`). Later seat changes reissue automatically through the urgent queue.
+11. **Scenario 4 defaults to 20,000 cards** in CI; the 9-lakh card run is a workflow_dispatch option, not yet measured.
+12. **CI runs two jobs in parallel:** the quick scenarios (1, 4, 7, 10, demo data, web check) and the 9-lakh allocation (scenario 2).
+13. **Results are gated in scoring until M6.** `GET /scores/me` shows only publications past their minute; M6 moves lookups to the read model.
+14. **Deployment uses a Cloudflare quick tunnel** (free, no account) from the owner's machine; its URL changes on restart.
+

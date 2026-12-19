@@ -12,15 +12,21 @@ Status: `todo`, `doing`, `done`, `blocked`. "done" means proven by a passing tes
 - done: M1 applications, payments, payment-reconciler, gateway simulator: scenario 1 PASS (scale 20, seed 42, 5788f53)
 - done: M2 allocation service and allocation-worker: scenario 2 PASS at 900,000 (seed 42, 5788f53)
 - done: memory measured at rest after the 9-lakh run (about 580 MiB total); peak during a run still to measure
-- todo: measure peak memory during scenario 2 (sample docker stats while it runs)
 
 ## Phase 2 (tag `v1-minimum`)
-- todo: M3 admit cards and QR: scenario 4 (needs seat events from allocation, MinIO bucket, pdfkit, qrcode)
-- todo: M4 scanning and hub simulator: scenario 7
-- todo: M5 keys, scoring, normalisation, merit, re-score: scenario 10
-- todo: web front end (React + Vite): plain screens for candidate, staff and control room
-- todo: solution document complete for Minimum
-- todo: deployment setup script (owner's local machine; public URL through a tunnel)
+- done: verify scenarios 1 and 2 still pass (0c9c23c, run 50454773119)
+- done: scenario tests 4, 7, 10 written first and failing (c43668d, run 50457635036)
+- done: M3 admit cards and QR: scenario 4 PASS (20,000 cards, seed 42, 282b37a)
+- done: M4 scanning and hub simulator: scenario 7 PASS (2,000 sheets, seed 42, 282b37a)
+- done: M5 keys, scoring, normalisation, merit, re-score: scenario 10 PASS (3,000 candidates, seed 42, 282b37a)
+- doing: scenario 2 at 9 lakh with the new seat events (run 50457850889)
+- written: web front end (React + Vite); CI checks that it serves and forwards a candidate's request (e093085)
+- written: seed-demo with cards, sheets and a provisional result; CI runs it at 3,000 (e093085)
+- done: solution document for Minimum (requirements, decisions 16 to 27, DR-9 to DR-16, diagram)
+- written: deployment script `scripts/deploy-local.sh` (not run: needs Docker on the owner's machine)
+- todo: tag `v1-minimum` once 1, 2, 4, 7 and 10 pass on one commit
+- todo: measure scenario 4 at a larger scale (workflow_dispatch input scale4)
+- todo: measure peak memory during scenario 2
 
 ## Phase 3 (tag `v2-strong`)
 - todo: M6 results read model: scenarios 12, 11, 16

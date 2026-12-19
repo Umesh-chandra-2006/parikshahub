@@ -34,20 +34,26 @@ docker compose up -d --wait                       # everything (.env sets COMPOS
 COMPOSE_PROFILES=m1 docker compose up -d          # one module plus data stores (m1, m2)
 docker compose run --rm runner test               # vitest unit + property tests inside the image
 docker compose run --rm runner scenario <n|all> --seed <seed> [--scale <n>]
-docker compose run --rm runner seed-demo
+docker compose run --rm runner seed-demo [--scale 9000]   # demo login SSRB260000001 / DEMO_PASSWORD
+bash scripts/deploy-local.sh [--fresh|--stop]     # owner's machine: demo secrets, tunnel URL, demo data
 npm run db:generate                               # after changing any src/services/*/schema.ts
 npx tsc --noEmit && npx vitest run                # local checks without Docker
 ```
 
-Code map: `src/lib` shared plumbing (outbox, bus, clock, auth, http), `src/services/<svc>` one folder per
-service (schema.ts, main.ts), `src/workers` workers (each belongs to one service and uses only its DB),
-`src/simulators` fakes of external systems, `src/runner` scenario runner and invariant checks,
+Code map: `src/lib` shared plumbing (outbox, bus, clock, auth, http, storage, omr sheet format, crash
+switch), `src/services/<svc>` one folder per service (schema.ts, main.ts; services: applications,
+payments, allocation, admit-cards, scanning, scoring), `src/workers` workers (each belongs to one service
+and uses only its DB and bucket), `src/simulators` fakes of external systems (gateway, hub),
+`src/runner` scenario runner (`scenarios.ts` 1-2, `phase2.ts` 4/7/10 and seed-demo, `oracle.ts`
+independent marking rules) and invariant checks, `src/web/server.ts` + `web/` the React front end,
 `drizzle/<svc>` generated migrations, `tests/unit` vitest.
 
 Local Docker on the owner's machine is unreliable (the engine dies during image pulls). GitHub Actions
-is the grader of record: `.github/workflows/ci.yml` runs every finished scenario from a clean clone and
-publishes each step's PASS/FAIL summary as a public annotation (readable without logging in through
-`https://api.github.com/repos/Umesh-chandra-2006/parikshahub/check-runs/<job id>/annotations`).
+is the grader of record: `.github/workflows/ci.yml` runs two parallel jobs from a clean clone (quick
+scenarios 1, 4, 7, 10 plus demo data and a web check; and scenario 2 at 9 lakh) and publishes each
+step's PASS/FAIL summary as a public annotation, readable without logging in through
+`https://api.github.com/repos/Umesh-chandra-2006/parikshahub/check-runs/<job id>/annotations`
+(job IDs from `.../actions/runs/<run id>/jobs`). Annotations appear when the job finishes.
 
 ## Working rules
 

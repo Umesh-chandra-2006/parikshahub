@@ -6,17 +6,17 @@ Paste everything below the line into a new Claude Code session opened in the rep
 
 Continue building ParikshaHub, my take-home assessment, in this repository. The assessment brief PDF is in the repo folder but not committed. It is the source of truth, and wins over the plan wherever they conflict. My answers to the setup questions are already recorded in `docs/build/PROGRESS.md` under "Decisions". Do not ask them again.
 
-**Deadline:** feature freeze Sunday 20 Dec 2026, 12:30 pm IST; submission by 4:00 pm IST. Check the time (IST) at the start of each module and apply the "If it slips" rules in `docs/build/PLAN.md`.
+**Deadline:** feature freeze Sunday 20 Dec 2026, 12:30 pm IST; submission by 4:00 pm IST. Check the time (IST) at the start of each module and apply the "If it slips" rules in `docs/build/PLAN.md`. Documents and deployment are never given up for features.
 
 **1. Read first.** Read `CLAUDE.md`, everything in `docs/build/`, `docs/solution.md` and `git log --oneline`.
 
-**2. Verify, don't trust.** Re-run every scenario that `docs/build/PROGRESS.md` records as passing, and confirm it still passes before building anything new. Local Docker on this machine is unreliable: its engine has died during image pulls. So push, and read the results from GitHub Actions, which is the grader of record. Each CI step publishes its PASS/FAIL summary as a public annotation, which you can read through `https://api.github.com/repos/Umesh-chandra-2006/parikshahub/check-runs/<job id>/annotations`. Try local Docker as well if it is up. If anything recorded as passing now fails, fix it first.
+**2. Verify, don't trust.** Check that the latest GitHub Actions run on `main` passed both jobs (quick scenarios 1, 4, 7, 10 with demo data and the web check; scenario 2 at 9 lakh). Read job IDs from `https://api.github.com/repos/Umesh-chandra-2006/parikshahub/actions/runs/<run id>/jobs` and each step's PASS/FAIL summary from `https://api.github.com/repos/Umesh-chandra-2006/parikshahub/check-runs/<job id>/annotations`. Local Docker on this machine is unreliable, so push and read CI; try local Docker as well if it is up. If anything recorded as passing now fails, fix it first. If the tag `v1-minimum` does not exist yet and scenarios 1, 2, 4, 7 and 10 all pass on one commit, tag that commit and push the tag.
 
-**3. Build Phase 2** (M3, M4, M5; scenarios 4, 7, 10; then tag `v1-minimum`) **without asking me any questions**, under the rules in `CLAUDE.md`:
-- **M3 admit cards and QR, scenario 4.** Allocation must publish its seats as batch events after a run is published. The card-worker has urgent and bulk queues. PDFs go in MinIO (`@aws-sdk/client-s3`, `pdfkit`, `qrcode`). The QR holds a signed card ID and version, and validity is looked up live. Kill a real worker halfway and check for no gaps and no duplicates.
-- **M4 scanning and hub simulator, scenario 7.** Resumable uploads, a duplicate batch, a unique sheet per (candidate, shift) plus a content hash, and images in MinIO.
-- **M5 keys, scoring, normalisation, merit and re-score, scenario 10.** Keys and normalisation are versioned data. Marks are integer quarter-marks. Each candidate can see why their marks changed.
-- Also in Phase 2: a plain React + Vite web front end (candidate, staff, control room), a single deployment setup script for my local machine with a public URL through a tunnel, and the solution document completed for Minimum. Deploy at the end of the phase if access is available. Tag `v1-minimum` only if scenarios 1, 2, 4, 7 and 10 all pass.
+**3. Build Phase 3** (M6, M7; tag `v2-strong`) **without asking me any questions**, under the rules in `CLAUDE.md`, in this order:
+- **M6 results read model:** a `results` service and projector that build result lookups, admit card status and QR checks from events (`cards.issued`, `cards.superseded`, `normalisation.computed`, `result.publication.scheduled` and what they need), rebuildable from history, and still answering when scoring and admit-cards are stopped. Scenarios **12** (results go live at the announced minute for everyone; lookups keep working with scoring stopped), **11** (scoring worker crashes halfway through re-scoring; scores match a clean run exactly; use the existing crash switch on `scoring-worker`) and **16** (a corrupt sheet image does not block the queue; an alert is raised; the hub simulator already sends corrupt images with `corrupt: true`).
+- **M7 notifications and objections:** a `notifications` service with SMS, WhatsApp and department-webhook workers, and SMS, WhatsApp and department simulators with fault switches; objections with the 100-per-question fee and exactly-once refund in payments. Scenarios **13** (9 lakh SMS through a 100-a-second vendor that silently drops 2%; the unreached are found and reached on WhatsApp; no duplicates on a channel; rates and windows are configuration), **9** (12,000 objections; upheld ones refunded exactly once, with refund calls repeated), **3** (a centre with 900 candidates cancels; only they move; their cards are reissued through the urgent queue; old cards invalid; each notified once) and **5** (a photo change reissues only that card, ahead of the bulk run; `candidate.photo.changed` already exists without a consumer).
+- **Random sequences:** fast-check sequences of allocate, cancel centre, move, upload, re-upload, crash and re-score against the running system, checking invariants 2 to 4 after each step.
+- Also in Phase 3: run `scripts/deploy-local.sh` if Docker works on this machine and record the public URL in the README; write `docs/operations.md` with measured numbers only (admit card release and result day), and the scaled-down load test of result lookups (k6) if time allows.
 - For each module: write the scenario test first and confirm it fails for the right reason. Build until it passes. Re-run it with every earlier scenario, checking all 10 invariants. Commit in small steps, push and check GitHub Actions. Update the README, `docs/openapi.yaml` and `docs/events.md`. Then CHECKPOINT.
 
 **Rules:**
@@ -25,12 +25,12 @@ Continue building ParikshaHub, my take-home assessment, in this repository. The 
 - **Missing access:** build around it, list it under "Blocked" in PROGRESS.md, and continue.
 - **Stuck for 30 minutes on one problem:** record it, leave its test failing, and move to work that does not depend on it.
 - **Never:** spend money, delete data outside this project, or weaken security.
-- **Tests:** never weaken, skip, hard-code or fake a test, and report a failure as a failure. Faults are real.
+- **Tests:** never weaken, skip, hard-code or fake a test, and report a failure as a failure. Faults are real. An invariant with nothing to check prints N/A, never PASS.
 - **Architecture:** no service reads another service's database. State and its event are saved in one transaction through the outbox, and consumers are idempotent. Business logic uses the controllable clock, never `Date.now()`.
 - **Documents:** measured numbers only, with the scale used.
 - **The repo:** main must always run. The repo is public: no secrets, no personal data, never commit the PDF.
 
-**4. End of session.** Stop when Phase 2 is complete, or earlier on a usage-limit warning or a nearly full context. Do not start Phase 3. Leave the code runnable, do a final CHECKPOINT, then send me:
+**4. End of session.** Stop when Phase 3 is complete, or earlier on a usage-limit warning or a nearly full context. Do not start Phase 4. Leave the code runnable, do a final CHECKPOINT, then send me:
 1. Done this session.
 2. Tests run: a table of scenario, PASS/FAIL, scale and seed.
 3. What is actually complete (proven by a passing test) versus only written.
