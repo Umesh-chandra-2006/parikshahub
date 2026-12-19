@@ -136,7 +136,10 @@ export async function main(): Promise<void> {
     for (const r of a.records) if ((latest.get(r.candidateId)?.seq ?? 0) < r.seq) latest.set(r.candidateId, r);
     const ids = [...latest.keys()];
     const changed = await db.transaction(async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock_shared(${SHIFT_LOCK}, ${a.shift})`);
+      // Exclusive, as sheet intake takes this lock shared: otherwise a sheet read at the same moment
+      // checks attendance before this commits, this looks for sheets before that commits, and the
+      // sheet is never scored (seen in CI: one sheet unscored, normalisation waiting for ever).
+      await tx.execute(sql`select pg_advisory_xact_lock(${SHIFT_LOCK}, ${a.shift})`);
       const applied = (await tx.execute(sql`insert into attendance (candidate_id, shift, seq, status, centre_id)
           select x.id, ${a.shift}, x.seq, x.status, ${a.centreId}
           from unnest(${`{${ids.join(',')}}`}::uuid[], ${`{${ids.map((i) => latest.get(i)!.seq).join(',')}}`}::int[], ${`{${ids.map((i) => latest.get(i)!.status).join(',')}}`}::text[]) as x(id, seq, status)
