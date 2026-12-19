@@ -1,0 +1,177 @@
+openapi: 3.0.3
+info:
+  title: ParikshaHub
+  version: 0.2.0
+  description: |
+    Public, staff and admin endpoints for modules M0 to M2. Each service listens on
+    its own port (local defaults: applications 8081, payments 8082, allocation 8083,
+    gateway simulator 8090). Every response carries `x-trace-id`; send your own
+    `x-trace-id` header to follow a request across services.
+    Admin routes need a staff token from `POST /auth/login`. Clock, reset and fault
+    controls are reviewer-only.
+servers:
+  - url: http://localhost:8081
+    description: applications
+  - url: http://localhost:8082
+    description: payments
+  - url: http://localhost:8083
+    description: allocation
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+  schemas:
+    Error:
+      type: object
+      properties: { error: { type: string }, traceId: { type: string } }
+    Application:
+      type: object
+      required: [name, dob, phone, prefs]
+      properties:
+        name: { type: string }
+        dob: { type: string, format: date }
+        phone: { type: string }
+        prefs: { type: array, items: { type: integer }, minItems: 3, maxItems: 3, description: three different district IDs }
+        needsGroundFloor: { type: boolean }
+        needsScribe: { type: boolean, description: implies a ground-floor seat }
+        feeWaiver: { type: boolean }
+paths:
+  /health:
+    get:
+      summary: Liveness (every service)
+      responses: { '200': { description: ok } }
+
+  /applications:
+    post:
+      summary: "[applications] Submit an application (public)"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/Application'
+                - type: object
+                  required: [password]
+                  properties: { password: { type: string, minLength: 8 } }
+      responses:
+        '201': { description: 'candidateId, applicationNo and a candidate token' }
+        '400': { description: invalid, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /auth/login:
+    post:
+      summary: "[applications] Log in (candidate: application number; staff: username)"
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { username: { type: string }, password: { type: string } } }
+      responses:
+        '200': { description: 'token and role' }
+        '401': { description: wrong username or password }
+
+  /candidates/{id}:
+    get:
+      summary: "[applications] A candidate's own record (id or 'me'). Candidates get 403 for anyone else; helpdesk sees no DOB or phone."
+      security: [{ bearer: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: record }, '401': { description: no login }, '403': { description: not yours } }
+
+  /admin/applications/bulk:
+    post:
+      summary: "[applications] Bulk import, up to 2,000 per call (controller, reviewer)"
+      security: [{ bearer: [] }]
+      responses: { '201': { description: 'created: [{candidateId, applicationNo}]' } }
+
+  /fees/me:
+    get:
+      summary: "[payments] My fee status: pending, paid or waived"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: status }, '404': { description: application still being registered } }
+
+  /fees/pay:
+    post:
+      summary: "[payments] Pay the exam fee. Safe to repeat: always the same gateway order."
+      security: [{ bearer: [] }]
+      responses:
+        '200': { description: 'awaiting_payment with checkoutUrl, or paid / waived' }
+        '202': { description: 'pending_confirmation: the gateway timed out; retry or wait' }
+        '409': { description: still registering, or under finance review }
+
+  /gateway/callback:
+    post:
+      summary: "[payments] Gateway callback. Header x-gateway-signature = hex HMAC-SHA256(body)."
+      responses: { '200': { description: stored (or already stored) }, '401': { description: bad signature } }
+
+  /admin/fees/offline:
+    post:
+      summary: "[payments] Import bank-challan settlements, up to 5,000 (finance, reviewer)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: 'settled: count' } }
+
+  /admin/fees/{applicantId}:
+    get:
+      summary: "[payments] Fee, orders, ledger entries, callbacks for one applicant (finance, reviewer)"
+      security: [{ bearer: [] }]
+      parameters: [{ name: applicantId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: details } }
+
+  /admin/centres:
+    post:
+      summary: "[allocation] Upsert districts and centres (controller, reviewer)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: counts } }
+
+  /admin/allocation/runs:
+    post:
+      summary: "[allocation] Request a run: publish, or verify (rerun and compare hashes with the published run)"
+      security: [{ bearer: [] }]
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { mode: { type: string, enum: [publish, verify] } } } } }
+      responses: { '202': { description: runId }, '409': { description: verify with no published run } }
+    get:
+      summary: "[allocation] Recent runs"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: list } }
+
+  /admin/allocation/runs/{id}:
+    get:
+      summary: "[allocation] Run status, progress (written), hashes, counts"
+      security: [{ bearer: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: run } }
+
+  /admin/stats:
+    get:
+      summary: "[applications, allocation] Counts"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: counts } }
+
+  /admin/invariants:
+    get:
+      summary: "[payments: invariant 1] [allocation: invariants 2, 3] Checks over the service's own data (reviewer)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: checks } }
+
+  /admin/health:
+    get:
+      summary: "Outbox backlog (every service, reviewer)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: outboxBacklog } }
+
+  /admin/clock:
+    get:
+      summary: Platform time (every service)
+      responses: { '200': { description: now } }
+  /admin/clock/advance:
+    post:
+      summary: "Move the platform clock forward by ms, or to an ISO time (reviewer)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: new time } }
+  /admin/clock/reset:
+    post:
+      summary: "Back to real time (reviewer; demo reset only)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: ok } }
+  /admin/reset:
+    post:
+      summary: "Empty this service's data (reviewer; local, CI or DEMO_RESET_ENABLED only)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: ok }, '403': { description: disabled here } }

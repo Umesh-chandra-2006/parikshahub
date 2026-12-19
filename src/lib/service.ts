@@ -21,7 +21,7 @@ export async function boot(opts: { service: string; relay: boolean }): Promise<R
   const redis = new Redis(redisUrl, { maxRetriesPerRequest: null });
   const { db, pool } = connect(env('DATABASE_URL'));
   await waitForDb(pool);
-  await runMigrations(db, path.resolve('drizzle', opts.service));
+  await runMigrations(pool, path.resolve('drizzle', opts.service));
   const bus = await connectBus(env('AMQP_URL'));
   if (opts.relay) startRelay(pool, bus);
   log.info('booted', { service: opts.service });

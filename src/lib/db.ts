@@ -3,7 +3,6 @@
 import pg from 'pg';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
-import { sql } from 'drizzle-orm';
 import { envInt } from './config.js';
 import { log } from './log.js';
 
@@ -29,12 +28,21 @@ export async function waitForDb(pool: pg.Pool): Promise<void> {
   }
 }
 
-/** Runs migrations under an advisory lock, so a service and its workers can start together. */
-export async function runMigrations(db: Db, folder: string): Promise<void> {
-  await db.execute(sql`select pg_advisory_lock(7100)`);
+/**
+ * Runs migrations under an advisory lock, so a service and its workers can
+ * start together. Lock, migrate and unlock all use one connection: an
+ * advisory lock belongs to the connection that took it.
+ */
+export async function runMigrations(pool: pg.Pool, folder: string): Promise<void> {
+  const client = await pool.connect();
   try {
-    await migrate(db, { migrationsFolder: folder });
+    await client.query('select pg_advisory_lock(7100)');
+    try {
+      await migrate(drizzle(client), { migrationsFolder: folder });
+    } finally {
+      await client.query('select pg_advisory_unlock(7100)');
+    }
   } finally {
-    await db.execute(sql`select pg_advisory_unlock(7100)`);
+    client.release();
   }
 }
