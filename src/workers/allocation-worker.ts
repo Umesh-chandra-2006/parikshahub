@@ -21,11 +21,14 @@ import { emit } from '../lib/outbox.js';
 import { raiseAlert } from '../lib/alerts.js';
 import { countJobAndMaybeCrash } from '../lib/crash.js';
 import { log } from '../lib/log.js';
+import { currentTrace } from '../lib/trace.js';
+import type { Tx } from '../lib/db.js';
 import { allocate, NEED_GROUND, NEED_SCRIBE, SHIFTS, type Centre, type District } from '../services/allocation/algorithm.js';
 import { runs } from '../services/allocation/schema.js';
 
 const READ_BATCH = 10_000;
 const WRITE_BATCH = 5_000;
+const SEAT_BATCH = 1_000;
 const ELIGIBLE = `select candidate_id, application_no, applied_at, pref1, pref2, pref3, needs_ground, needs_scribe
   from candidates where has_application and fee_settled order by applied_at, application_no`;
 
@@ -179,6 +182,43 @@ export async function main(): Promise<void> {
     });
   }
 
+  /**
+   * Announces every seat of a published run as `seats.allocated` events of up
+   * to 1,000 seats each. Built inside Postgres in the publish transaction, so
+   * the run is published if and only if all its seat events are in the outbox,
+   * and 9 lakh seats never pass through this process's memory.
+   */
+  async function emitSeatBatches(tx: Tx, runId: string): Promise<void> {
+    const t = currentTrace();
+    const total = ((await tx.execute(sql`select count(*)::int as n from assignments where run_id = ${runId}`)).rows[0] as { n: number }).n;
+    const batches = Math.ceil(total / SEAT_BATCH);
+    await tx.execute(sql`
+      insert into outbox (event_id, type, envelope)
+      select b.id, 'seats.allocated', jsonb_build_object(
+        'eventId', b.id, 'type', 'seats.allocated', 'version', 1,
+        'aggregateId', ${runId}::text, 'aggregateVersion', b.batch + 1,
+        'traceId', ${t.traceId}::text, 'causationId', ${t.causationId ?? null}::text,
+        'occurredAt', ${clock.now().toISOString()}::text, 'producer', ${process.env.COMPONENT ?? 'allocation-worker'}::text,
+        'payload', jsonb_build_object('runId', ${runId}::text, 'publishedSeq', ${clock.nowMs()}::bigint,
+          'batch', b.batch + 1, 'batches', ${batches}::int, 'seats', b.seats))
+      from (select gen_random_uuid() as id, g.* from (
+        select (x.rn - 1) / ${SEAT_BATCH} as batch,
+          jsonb_agg(jsonb_build_object('candidateId', x.candidate_id, 'applicationNo', x.application_no,
+            'centreId', x.centre_id, 'centreCode', x.code, 'district', x.district_name,
+            'shift', x.shift, 'seatNo', x.seat_no) order by x.rn) as seats
+        from (
+          select a.candidate_id, c.application_no, a.centre_id, ce.code, d.name as district_name, a.shift, a.seat_no,
+            row_number() over (order by c.application_no) as rn
+          from assignments a
+          join candidates c on c.candidate_id = a.candidate_id
+          join centres ce on ce.id = a.centre_id
+          join districts d on d.id = ce.district
+          where a.run_id = ${runId}
+        ) x group by 1
+      ) g) b`); // gen_random_uuid() in the select list: a new ID for every event row
+    log.info('seat events written to the outbox', { runId, seats: total, batches });
+  }
+
   async function finish(
     runId: string,
     r: { inputHash: string; outputHash: string; eligible: number; placed: number; unplaced: number; fallback: number },
@@ -198,6 +238,7 @@ export async function main(): Promise<void> {
         .set({ ...r, matches, status: publish ? 'published' : 'done', finishedAt: clock.now() })
         .where(eq(runs.id, runId));
       await emit(tx, makeEvent('allocation.completed', 1, runId, 1, { runId, mode: run.mode, published: publish, matches, ...r }));
+      if (publish) await emitSeatBatches(tx, runId);
     });
     if (r.unplaced > 0) await raiseAlert('allocation-unplaced', { runId, unplaced: r.unplaced });
     if (matches === false) await raiseAlert('allocation-not-repeatable', { runId, compareTo: run.compareTo });

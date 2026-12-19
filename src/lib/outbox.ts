@@ -23,8 +23,9 @@ export async function firstTime(tx: Tx, consumer: string, eventId: string): Prom
   return rows.length === 1;
 }
 
-/** Publishes unpublished outbox rows in order. Safe to run in several replicas. */
-export function startRelay(pool: pg.Pool, bus: Bus, batch = 500): { stop: () => void } {
+/** Publishes unpublished outbox rows in order. Safe to run in several replicas.
+ *  Batches of 100: a seat event can be ~150 KB, so this bounds memory to ~15 MB. */
+export function startRelay(pool: pg.Pool, bus: Bus, batch = 100): { stop: () => void } {
   let running = true;
   const loop = async () => {
     while (running) {

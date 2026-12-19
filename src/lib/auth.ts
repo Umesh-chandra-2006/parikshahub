@@ -12,6 +12,7 @@ export const ROLES = [
   'helpdesk',
   'department',
   'reviewer',
+  'service',
 ] as const;
 export type Role = (typeof ROLES)[number];
 
@@ -55,4 +56,9 @@ export function safeEqualHex(a: string, b: string): boolean {
   const x = Buffer.from(a, 'hex');
   const y = Buffer.from(b, 'hex');
   return x.length === y.length && timingSafeEqual(x, y);
+}
+
+/** A short-lived token one service uses to call another service's internal API. */
+export function serviceToken(key: string, component: string): string {
+  return signToken(key, { sub: component, role: 'service' }, 10 * 60_000);
 }

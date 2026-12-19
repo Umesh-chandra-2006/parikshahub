@@ -1,0 +1,125 @@
+// Normalisation and merit, run by scoring-worker. It runs only when every
+// sheet scoring knows of has been read and scored against the latest key of
+// its shift; otherwise it waits (decision 7: one missing sheet changes the shift mean).
+//
+// The result is a new normalisation version with a hash of its exact inputs.
+// The same inputs never produce a second version; new inputs always do.
+// Statistics use exact integer sums of quarter-marks, ranks are computed in
+// SQL on integers, so a rebuild gives the same merit list and hash.
+import type pg from 'pg';
+import { makeEvent } from '../../lib/envelope.js';
+import { log } from '../../lib/log.js';
+import { clock } from '../../lib/clock.js';
+import { meanSd, normalisedHundredths, type Stats } from './rules.js';
+
+const LATEST = `latest as (select distinct on (shift) shift, version, kind from keys order by shift, version desc)`;
+const LOCK = 7300;
+
+export type NormaliseResult = { status: 'computed'; version: number } | { status: 'waiting'; reason: string } | { status: 'unchanged' | 'busy' };
+
+export async function maybeNormalise(
+  pool: pg.Pool,
+  fetchMeritData: (ids: string[]) => Promise<{ candidateId: string; applicationNo: string; dob: string }[]>,
+): Promise<NormaliseResult> {
+  const conn = await pool.connect();
+  try {
+    if (!(await conn.query('select pg_try_advisory_lock($1) as ok', [LOCK])).rows[0].ok) return { status: 'busy' };
+    try {
+      return await run(conn, fetchMeritData);
+    } finally {
+      await conn.query('select pg_advisory_unlock($1)', [LOCK]);
+    }
+  } finally {
+    conn.release();
+  }
+}
+
+async function run(conn: pg.PoolClient, fetchMeritData: Parameters<typeof maybeNormalise>[1]): Promise<NormaliseResult> {
+  const one = async (q: string, p: unknown[] = []) => (await conn.query(q, p)).rows[0];
+  const s = await one(`with ${LATEST} select
+      (select count(*)::int from sheets) as sheets,
+      (select count(*)::int from sheets where answers is null) as unread,
+      (select count(*)::int from (select distinct shift from sheets) x where shift not in (select shift from latest)) as "shiftsWithoutKey",
+      (select count(*)::int from sheets s join latest k on k.shift = s.shift where s.answers is not null
+        and not exists (select 1 from scores sc where sc.sheet_id = s.sheet_id and sc.key_version = k.version)) as unscored`);
+  if (s.sheets === 0) return { status: 'waiting', reason: 'no sheets yet' };
+  if (s.unread > 0) return { status: 'waiting', reason: `${s.unread} sheets not read yet (or waiting for review)` };
+  if (s.shiftsWithoutKey > 0) return { status: 'waiting', reason: 'a shift has no answer key yet' };
+  if (s.unscored > 0) return { status: 'waiting', reason: `${s.unscored} sheets not scored against the latest key` };
+
+  const scored = `${LATEST}, cur as (select sc.* from scores sc join latest k on k.shift = sc.shift and k.version = sc.key_version)`;
+  const { hash } = await one(`with ${scored} select encode(sha256(convert_to(coalesce(string_agg(sheet_id::text || ':' || key_version || ':' || raw_q, ',' order by sheet_id), ''), 'UTF8')), 'hex') as hash from cur`);
+  const keyVersions = Object.fromEntries((await conn.query(`with ${LATEST} select shift, version from latest`)).rows.map((r) => [String(r.shift), r.version]));
+  const inputHash = `${JSON.stringify(keyVersions)}:${hash}`;
+  if ((await conn.query('select 1 from normalisations where input_hash = $1', [inputHash])).rowCount) return { status: 'unchanged' };
+
+  // Merit ties need date of birth; fetch it once per candidate from applications.
+  for (;;) {
+    const missing = (await conn.query(`select distinct candidate_id from sheets s where not exists (select 1 from profiles p where p.candidate_id = s.candidate_id) limit 5000`)).rows.map((r) => r.candidate_id as string);
+    if (missing.length === 0) break;
+    const got = await fetchMeritData(missing);
+    if (got.length < missing.length) throw new Error(`applications returned ${got.length} of ${missing.length} candidates for merit data`);
+    await conn.query(
+      `insert into profiles (candidate_id, application_no, dob) select * from unnest($1::uuid[], $2::text[], $3::date[]) on conflict do nothing`,
+      [got.map((g) => g.candidateId), got.map((g) => g.applicationNo), got.map((g) => g.dob)],
+    );
+  }
+
+  await conn.query('begin');
+  try {
+    const statRows = (await conn.query(`with ${scored} select shift, count(*)::int as n, sum(raw_q)::text as sum, sum(raw_q::bigint * raw_q)::text as sumsq from cur group by shift order by shift`)).rows;
+    const shiftStats: Record<string, { n: number; mean: number; sd: number }> = {};
+    const all: Stats = { n: 0, sum: 0n, sumSq: 0n };
+    for (const r of statRows) {
+      const st: Stats = { n: r.n, sum: BigInt(r.sum), sumSq: BigInt(r.sumsq) };
+      shiftStats[String(r.shift)] = { n: r.n, ...meanSd(st) };
+      all.n += st.n;
+      all.sum += st.sum;
+      all.sumSq += st.sumSq;
+    }
+    const overall = meanSd(all);
+    const { version } = await one(
+      `insert into normalisations (key_versions, input_hash, method, sheets, shift_stats, overall_mean, overall_sd, merit_hash, computed_at)
+       values ($1, $2, 'brief-2026: (raw - shift mean) / shift sd * overall sd + overall mean, 2 dp', $3, $4, $5, $6, '', $7) returning version`,
+      [JSON.stringify(keyVersions), inputHash, all.n, JSON.stringify(shiftStats), overall.mean, overall.sd, clock.now()],
+    );
+
+    // Stream the scored sheets, compute normalised marks, write them in batches.
+    await conn.query(`declare marks_in no scroll cursor for with ${scored}
+      select cur.candidate_id, p.application_no, cur.sheet_id, cur.shift, cur.key_version, cur.raw_q, cur.wrong, p.dob::text as dob
+      from cur join profiles p on p.candidate_id = cur.candidate_id order by cur.sheet_id`);
+    for (;;) {
+      const { rows } = await conn.query('fetch 5000 from marks_in');
+      if (rows.length === 0) break;
+      const norm = rows.map((r) => normalisedHundredths(r.raw_q, shiftStats[String(r.shift)], overall));
+      await conn.query(
+        `insert into marks (norm_version, candidate_id, application_no, sheet_id, shift, key_version, raw_q, wrong, dob, normalised_c)
+         select $1, * from unnest($2::uuid[], $3::text[], $4::uuid[], $5::smallint[], $6::int[], $7::int[], $8::smallint[], $9::date[], $10::int[])
+         on conflict do nothing`,
+        [version, rows.map((r) => r.candidate_id), rows.map((r) => r.application_no), rows.map((r) => r.sheet_id), rows.map((r) => r.shift),
+          rows.map((r) => r.key_version), rows.map((r) => r.raw_q), rows.map((r) => r.wrong), rows.map((r) => r.dob), norm],
+      );
+    }
+    await conn.query('close marks_in');
+    // Merit: normalised marks, then fewer wrong answers, then earlier date of birth, then application number.
+    await conn.query(
+      `update marks m set rank = r.rank from (select candidate_id, row_number() over
+         (order by normalised_c desc, wrong asc, dob asc, application_no asc) as rank from marks where norm_version = $1) r
+       where m.norm_version = $1 and m.candidate_id = r.candidate_id`,
+      [version],
+    );
+    const { merit } = await one(meritHashSql, [version]);
+    await conn.query('update normalisations set merit_hash = $1 where version = $2', [merit, version]);
+    const ev = makeEvent('normalisation.computed', 1, String(version), 1, { normVersion: version, keyVersions, sheets: all.n, meritHash: merit, overall, shiftStats });
+    await conn.query('insert into outbox (event_id, type, envelope) values ($1, $2, $3)', [ev.eventId, ev.type, JSON.stringify(ev)]);
+    await conn.query('commit');
+    log.info('normalisation computed', { version, sheets: all.n, keyVersions });
+    return { status: 'computed', version };
+  } catch (e) {
+    await conn.query('rollback').catch(() => {});
+    throw e;
+  }
+}
+
+export const meritHashSql = `select encode(sha256(convert_to(coalesce(string_agg(rank || ':' || application_no || ':' || normalised_c, ',' order by rank), ''), 'UTF8')), 'hex') as merit
+  from marks where norm_version = $1`;

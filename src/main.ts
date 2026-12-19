@@ -6,7 +6,15 @@ const components: Record<string, () => Promise<{ main: (args: string[]) => Promi
   'payment-reconciler': () => import('./workers/payment-reconciler.js'),
   allocation: () => import('./services/allocation/main.js'),
   'allocation-worker': () => import('./workers/allocation-worker.js'),
+  'admit-cards': () => import('./services/admit-cards/main.js'),
+  'card-worker': () => import('./workers/card-worker.js'),
+  scanning: () => import('./services/scanning/main.js'),
+  'scan-worker': () => import('./workers/scan-worker.js'),
+  scoring: () => import('./services/scoring/main.js'),
+  'scoring-worker': () => import('./workers/scoring-worker.js'),
   'gateway-sim': () => import('./simulators/gateway.js'),
+  'hub-sim': () => import('./simulators/hub.js'),
+  web: () => import('./web/server.js'),
   runner: () => import('./runner/cli.js'),
 };
 

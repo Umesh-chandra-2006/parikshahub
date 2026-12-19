@@ -146,6 +146,24 @@ export async function main(): Promise<void> {
     }),
   );
 
+  // Seats of the published run, in application-number order, a page at a time.
+  app.get(
+    '/admin/allocation/seats',
+    requireRole('controller', 'reviewer'),
+    h(async (req, res) => {
+      const { offset, limit } = z
+        .object({ offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(10_000).default(1000) })
+        .parse(req.query);
+      const [pub] = await db.select().from(runs).where(eq(runs.status, 'published'));
+      if (!pub) throw new HttpError(409, 'no published allocation');
+      const r = await db.execute(sql`select a.candidate_id as "candidateId", c.application_no as "applicationNo",
+          a.centre_id as "centreId", a.shift, a.seat_no as "seatNo"
+        from assignments a join candidates c on c.candidate_id = a.candidate_id
+        where a.run_id = ${pub.id} order by c.application_no offset ${offset} limit ${limit}`);
+      res.json({ runId: pub.id, seats: r.rows });
+    }),
+  );
+
   app.get(
     '/admin/stats',
     requireRole('controller', 'reviewer'),

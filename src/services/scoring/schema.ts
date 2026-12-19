@@ -1,0 +1,116 @@
+import { sql } from 'drizzle-orm';
+import { check, date, doublePrecision, index, integer, jsonb, pgTable, primaryKey, serial, smallint, text, timestamp, uuid, unique } from 'drizzle-orm/pg-core';
+
+/** Answer keys are versioned data. kind: provisional | final. items: 150 strings ("B", "BC", or "#" for dropped). */
+export const keys = pgTable(
+  'keys',
+  {
+    shift: smallint('shift').notNull(),
+    version: integer('version').notNull(),
+    kind: text('kind').notNull(),
+    items: jsonb('items').$type<string[]>().notNull(),
+    reason: text('reason').notNull(),
+    publishedBy: text('published_by').notNull(),
+    publishedAt: timestamp('published_at', { withTimezone: true }).notNull(),
+  },
+  (t) => ({ pk: primaryKey({ columns: [t.shift, t.version] }) }),
+);
+
+/**
+ * This service's copy of each sheet. A row appears when scanning receives the
+ * sheet (answers still null) and gets its answers when it is read, so scoring
+ * knows of sheets still waiting for a person and will not normalise without them.
+ */
+export const sheets = pgTable(
+  'sheets',
+  {
+    sheetId: uuid('sheet_id').primaryKey(),
+    candidateId: uuid('candidate_id').notNull(),
+    shift: smallint('shift').notNull(),
+    imageKey: text('image_key').notNull(),
+    sha256: text('sha256').notNull(),
+    answers: text('answers'),
+  },
+  (t) => ({ byShift: index('scoring_sheets_shift').on(t.shift, t.sheetId) }),
+);
+
+/** One score per sheet per key version (invariant 4: never scored twice), with its trace (invariant 5). */
+export const scores = pgTable(
+  'scores',
+  {
+    sheetId: uuid('sheet_id').notNull(),
+    keyVersion: integer('key_version').notNull(),
+    shift: smallint('shift').notNull(),
+    candidateId: uuid('candidate_id').notNull(),
+    rawQ: integer('raw_q').notNull(),
+    correct: smallint('correct').notNull(),
+    wrong: smallint('wrong').notNull(),
+    blank: smallint('blank').notNull(),
+    dropped: smallint('dropped').notNull(),
+    outcomes: text('outcomes').notNull(),
+    imageKey: text('image_key').notNull(),
+    sha256: text('sha256').notNull(),
+    computedAt: timestamp('computed_at', { withTimezone: true }).notNull(),
+  },
+  (t) => ({ pk: primaryKey({ columns: [t.sheetId, t.keyVersion] }), byKey: index('scores_shift_key').on(t.shift, t.keyVersion) }),
+);
+
+/** A normalisation is versioned data: which key version per shift, the statistics, and a hash of its inputs. */
+export const normalisations = pgTable('normalisations', {
+  version: serial('version').primaryKey(),
+  keyVersions: jsonb('key_versions').$type<Record<string, number>>().notNull(),
+  inputHash: text('input_hash').notNull().unique(),
+  method: text('method').notNull(),
+  sheets: integer('sheets').notNull(),
+  shiftStats: jsonb('shift_stats').$type<Record<string, { n: number; mean: number; sd: number }>>().notNull(),
+  overallMean: doublePrecision('overall_mean').notNull(),
+  overallSd: doublePrecision('overall_sd').notNull(),
+  meritHash: text('merit_hash').notNull(),
+  computedAt: timestamp('computed_at', { withTimezone: true }).notNull(),
+});
+
+/** Normalised marks and merit rank per normalisation version. Insert-only. */
+export const marks = pgTable(
+  'marks',
+  {
+    normVersion: integer('norm_version').notNull(),
+    candidateId: uuid('candidate_id').notNull(),
+    applicationNo: text('application_no').notNull(),
+    sheetId: uuid('sheet_id').notNull(),
+    shift: smallint('shift').notNull(),
+    keyVersion: integer('key_version').notNull(),
+    rawQ: integer('raw_q').notNull(),
+    wrong: smallint('wrong').notNull(),
+    dob: date('dob').notNull(),
+    normalisedC: integer('normalised_c').notNull(),
+    rank: integer('rank'),
+  },
+  (t) => ({ pk: primaryKey({ columns: [t.normVersion, t.candidateId] }) }),
+);
+
+/** Application number and date of birth, fetched from applications to break merit ties. */
+export const profiles = pgTable('profiles', {
+  candidateId: uuid('candidate_id').primaryKey(),
+  applicationNo: text('application_no').notNull(),
+  dob: date('dob').notNull(),
+});
+
+/**
+ * Each publication is a numbered revision with a reason, never edited
+ * (invariant 7). Nobody sees it before announceAt (invariant 6).
+ * kind: provisional | final
+ */
+export const publications = pgTable(
+  'publications',
+  {
+    revision: integer('revision').primaryKey(),
+    kind: text('kind').notNull(),
+    normVersion: integer('norm_version').notNull(),
+    meritHash: text('merit_hash').notNull(),
+    announceAt: timestamp('announce_at', { withTimezone: true }).notNull(),
+    reason: text('reason').notNull(),
+    createdBy: text('created_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  },
+  (t) => ({ normOnce: unique('publication_norm_kind_once').on(t.kind, t.normVersion), reasonGiven: check('publication_reason_given', sql`length(${t.reason}) > 0`) }),
+);

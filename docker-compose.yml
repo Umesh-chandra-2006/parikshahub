@@ -6,6 +6,12 @@
 # Every secret below has a dev-only default; outside APP_ENV=local/ci the
 # services refuse to start until real values are supplied.
 
+# Object storage login, given only to the components that keep files.
+x-s3: &s3
+  S3_ENDPOINT: http://minio:9000
+  S3_ACCESS_KEY: parikshahub
+  S3_SECRET_KEY: ${MINIO_PASS:-dev-only-minio}
+
 x-app: &app
   image: parikshahub:local
   build: .
@@ -94,16 +100,16 @@ services:
   # ---------- module 1: applications and payments ----------
   applications:
     <<: *app
-    profiles: [all, m1, m2]
+    profiles: [all, m1, m2, m3, m5]
     command: ["applications"]
     environment:
-      <<: *app-env
+      <<: [*app-env, *s3]
       DATABASE_URL: postgres://applications:${PG_PASS_APPLICATIONS:-dev-only-applications}@postgres:5432/applications
     ports: ["8081:8080"]
 
   payments:
     <<: *app
-    profiles: [all, m1, m2]
+    profiles: [all, m1, m2, m3, m5]
     command: ["payments"]
     environment:
       <<: *app-env
@@ -114,7 +120,7 @@ services:
 
   payment-reconciler:
     <<: *app
-    profiles: [all, m1, m2]
+    profiles: [all, m1, m2, m3, m5]
     command: ["payment-reconciler"]
     environment:
       <<: *app-env
@@ -124,7 +130,7 @@ services:
 
   gateway-sim:
     <<: *app
-    profiles: [all, m1, m2]
+    profiles: [all, m1, m2, m3, m5]
     command: ["gateway-sim"]
     mem_limit: 128m
     environment:
@@ -137,7 +143,7 @@ services:
   # ---------- module 2: allocation ----------
   allocation:
     <<: *app
-    profiles: [all, m2]
+    profiles: [all, m2, m3, m5]
     command: ["allocation"]
     environment:
       <<: *app-env
@@ -146,7 +152,7 @@ services:
 
   allocation-worker:
     <<: *app
-    profiles: [all, m2]
+    profiles: [all, m2, m3, m5]
     command: ["allocation-worker"]
     mem_limit: 448m
     environment:
@@ -154,6 +160,109 @@ services:
       NODE_OPTIONS: --max-old-space-size=320
       DATABASE_URL: postgres://allocation:${PG_PASS_ALLOCATION:-dev-only-allocation}@postgres:5432/allocation
     healthcheck: { disable: true }
+
+  # ---------- module 3: admit cards ----------
+  admit-cards:
+    <<: *app
+    profiles: [all, m3, m5]
+    command: ["admit-cards"]
+    environment:
+      <<: [*app-env, *s3]
+      DATABASE_URL: postgres://admit_cards:${PG_PASS_ADMIT_CARDS:-dev-only-admit_cards}@postgres:5432/admit_cards
+      QR_SIGNING_KEY: ${QR_SIGNING_KEY:-dev-only-qr-signing}
+    ports: ["8084:8080"]
+
+  # Two copies by default; scale with: docker compose up -d --scale card-worker=4
+  card-worker:
+    <<: *app
+    profiles: [all, m3, m5]
+    command: ["card-worker"]
+    mem_limit: 256m
+    deploy: { replicas: 2 }
+    environment:
+      <<: [*app-env, *s3]
+      NODE_OPTIONS: --max-old-space-size=192
+      DATABASE_URL: postgres://admit_cards:${PG_PASS_ADMIT_CARDS:-dev-only-admit_cards}@postgres:5432/admit_cards
+      APPLICATIONS_URL: http://applications:8080
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+    healthcheck: { disable: true }
+
+  # ---------- module 4: scanning ----------
+  scanning:
+    <<: *app
+    profiles: [all, m4, m5]
+    command: ["scanning"]
+    environment:
+      <<: [*app-env, *s3]
+      DATABASE_URL: postgres://scanning:${PG_PASS_SCANNING:-dev-only-scanning}@postgres:5432/scanning
+      HUB_KEY: ${HUB_KEY:-dev-only-hub-key}
+    ports: ["8085:8080"]
+
+  scan-worker:
+    <<: *app
+    profiles: [all, m4, m5]
+    command: ["scan-worker"]
+    environment:
+      <<: [*app-env, *s3]
+      DATABASE_URL: postgres://scanning:${PG_PASS_SCANNING:-dev-only-scanning}@postgres:5432/scanning
+    healthcheck: { disable: true }
+
+  hub-sim:
+    <<: *app
+    profiles: [all, m4, m5]
+    command: ["hub-sim"]
+    mem_limit: 256m
+    environment:
+      <<: *app-env
+      NODE_OPTIONS: --max-old-space-size=192
+      SCANNING_URL: http://scanning:8080
+      HUB_KEY: ${HUB_KEY:-dev-only-hub-key}
+    depends_on:
+      redis: { condition: service_healthy }
+    ports: ["8091:8080"]
+
+  # ---------- module 5: scoring ----------
+  scoring:
+    <<: *app
+    profiles: [all, m5]
+    command: ["scoring"]
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgres://scoring:${PG_PASS_SCORING:-dev-only-scoring}@postgres:5432/scoring
+    ports: ["8086:8080"]
+
+  scoring-worker:
+    <<: *app
+    profiles: [all, m5]
+    command: ["scoring-worker"]
+    mem_limit: 256m
+    environment:
+      <<: *app-env
+      NODE_OPTIONS: --max-old-space-size=192
+      DATABASE_URL: postgres://scoring:${PG_PASS_SCORING:-dev-only-scoring}@postgres:5432/scoring
+      APPLICATIONS_URL: http://applications:8080
+    healthcheck: { disable: true }
+
+  # ---------- web front end (candidate, staff, control room) ----------
+  web:
+    <<: *app
+    profiles: [all]
+    command: ["web"]
+    mem_limit: 128m
+    environment:
+      <<: *app-env
+      NODE_OPTIONS: --max-old-space-size=96
+      APPLICATIONS_URL: http://applications:8080
+      PAYMENTS_URL: http://payments:8080
+      ALLOCATION_URL: http://allocation:8080
+      ADMIT_CARDS_URL: http://admit-cards:8080
+      SCANNING_URL: http://scanning:8080
+      SCORING_URL: http://scoring:8080
+      RABBIT_API_URL: http://rabbitmq:15672
+      RABBIT_PASS: ${RABBIT_PASS:-dev-only-rabbit}
+    depends_on:
+      redis: { condition: service_healthy }
+    ports: ["8080:8080"]
 
   # ---------- tools (run on demand: docker compose run --rm runner ...) ----------
   runner:
@@ -169,7 +278,11 @@ services:
       APPLICATIONS_URL: http://applications:8080
       PAYMENTS_URL: http://payments:8080
       ALLOCATION_URL: http://allocation:8080
+      ADMIT_CARDS_URL: http://admit-cards:8080
+      SCANNING_URL: http://scanning:8080
+      SCORING_URL: http://scoring:8080
       GATEWAY_URL: http://gateway-sim:8080
+      HUB_URL: http://hub-sim:8080
       RABBIT_API_URL: http://rabbitmq:15672
       RABBIT_PASS: ${RABBIT_PASS:-dev-only-rabbit}
     healthcheck: { disable: true }

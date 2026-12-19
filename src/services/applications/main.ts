@@ -11,6 +11,9 @@ import { makeEvent } from '../../lib/envelope.js';
 import { emit } from '../../lib/outbox.js';
 import { newId } from '../../lib/trace.js';
 import { addAdminRoutes } from '../../lib/admin.js';
+import { openStore } from '../../lib/storage.js';
+import express from 'express';
+import { inArray } from 'drizzle-orm';
 import { candidates, staffUsers } from './schema.js';
 
 const STAFF: { username: string; role: Role; departmentId?: string }[] = [
@@ -66,6 +69,7 @@ function toRow(a: z.infer<typeof Application>, appliedAt: Date, passwordHash: st
 
 export async function main(): Promise<void> {
   const { db } = await boot({ service: 'applications', relay: true });
+  const photos = await openStore('photos');
   const sessionKey = env('SESSION_KEY');
 
   // Staff demo logins. Their password is public on the demo site; see CLAUDE.md.
@@ -152,6 +156,69 @@ export async function main(): Promise<void> {
     }),
   );
 
+  // A candidate uploads or replaces their photo (PNG or JPEG, up to 2 MB). The
+  // file goes to object storage; the event tells admit cards to reissue.
+  app.put(
+    '/candidates/me/photo',
+    requireRole('candidate'),
+    express.raw({ type: ['image/png', 'image/jpeg'], limit: '2mb' }),
+    h(async (req, res) => {
+      const id = req.principal!.candidateId!;
+      if (!Buffer.isBuffer(req.body) || req.body.length < 8) throw new HttpError(400, 'send the photo as image/png or image/jpeg');
+      const isPng = req.body.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      const isJpeg = req.body[0] === 0xff && req.body[1] === 0xd8;
+      if (!isPng && !isJpeg) throw new HttpError(400, 'not a PNG or JPEG file');
+      const [c] = await db.select().from(candidates).where(eq(candidates.id, id));
+      if (!c) throw new HttpError(404, 'not found');
+      const next = c.photoVersion + 1;
+      const key = `${id}/${next}.${isPng ? 'png' : 'jpg'}`;
+      await photos.put(key, req.body, isPng ? 'image/png' : 'image/jpeg');
+      await db.transaction(async (tx) => {
+        const [u] = await tx
+          .update(candidates)
+          .set({ photoKey: key, photoVersion: next, version: sql`${candidates.version} + 1` })
+          .where(eq(candidates.id, id))
+          .returning();
+        await emit(tx, makeEvent('candidate.photo.changed', 1, id, u.version, { candidateId: id, photoVersion: next }));
+      });
+      res.json({ photoVersion: next });
+    }),
+  );
+
+  // Internal: what an admit card prints (name and photo). Other services never
+  // receive the name or photo in events; the card-worker asks here, by ID.
+  app.post(
+    '/internal/card-details',
+    requireRole('service'),
+    h(async (req, res) => {
+      const ids = z.array(z.string().uuid()).max(500).parse(req.body.candidateIds);
+      const rows = ids.length ? await db.select().from(candidates).where(inArray(candidates.id, ids)) : [];
+      const out = [];
+      for (const c of rows) {
+        const photo = c.photoKey ? (await photos.get(c.photoKey)).toString('base64') : null;
+        out.push({ candidateId: c.id, applicationNo: c.applicationNo, name: c.name, photoVersion: c.photoVersion, photo });
+      }
+      res.json({ candidates: out });
+    }),
+  );
+
+  // Internal: the date of birth breaks merit ties (brief: fewer wrong answers,
+  // then earlier date of birth). Scoring asks for it only when ranking.
+  app.post(
+    '/internal/merit-data',
+    requireRole('service'),
+    h(async (req, res) => {
+      const ids = z.array(z.string().uuid()).max(5000).parse(req.body.candidateIds);
+      const rows = ids.length
+        ? await db
+            .select({ candidateId: candidates.id, applicationNo: candidates.applicationNo, dob: candidates.dob })
+            .from(candidates)
+            .where(inArray(candidates.id, ids))
+        : [];
+      res.json({ candidates: rows });
+    }),
+  );
+
   app.get(
     '/admin/stats',
     requireRole('reviewer', 'controller'),
@@ -161,7 +228,7 @@ export async function main(): Promise<void> {
     }),
   );
 
-  addAdminRoutes(app, db, ['staff_users']);
+  addAdminRoutes(app, db, ['staff_users'], [photos]);
   finishApp(app);
   listen(app, envInt('PORT', 8080));
 }
