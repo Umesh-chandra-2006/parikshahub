@@ -101,9 +101,11 @@ export async function main(): Promise<void> {
             candidateIds: (p.moves as { candidateId: string }[]).map((m) => m.candidateId),
           });
         }
-        if (e.type === 'selections.published') {
+        const unchanged = e.type === 'selections.published' && p.previousRevision !== null && p.added.length === 0 && p.withdrawn.length === 0;
+        if (e.type === 'selections.published' && !unchanged) {
           // The department's selection for this revision: whom it gained and lost, and why. Sent at the
           // announced minute (nobody sees a result early), retried until the department acknowledges it.
+          // A revision that does not change this department's selection is not sent to it.
           await tx
             .insert(webhooks)
             .values({ departmentId: p.departmentId, key: `selection:${p.revision}`, body: { type: 'selections.published', ...p }, status: 'pending', nextAt: new Date(p.announceAt) })

@@ -439,9 +439,11 @@ export const s14: Scenario = {
       refusedDuringDay = ((await dept('/control/state')).refused as number) - r0;
       rv = await login('reviewer');
       const hooks = (await ok('GET', `${urls.notifications()}/admin/webhooks`, { token: rv })) as any[];
+      // Webhooks go oldest first per department, so the retries fall on the oldest one still waiting.
       const pending = hooks.find((x) => x.departmentId === down && x.key === `selection:${pub.revision}`);
-      checks.push(check(`while ${down} is down for a day its notice waits and is retried, never dropped`, refusedDuringDay >= 4 && pending?.status === 'pending' && pending.attempts >= 4,
-        `${refusedDuringDay} refused attempts over the day; webhook ${pending?.status}, ${pending?.attempts} attempts`));
+      const head = hooks.filter((x) => x.departmentId === down && x.status === 'pending').sort((a, b) => a.id - b.id)[0];
+      checks.push(check(`while ${down} is down for a day its notice waits and is retried, never dropped`, refusedDuringDay >= 4 && pending?.status === 'pending' && head?.attempts >= 4,
+        `${refusedDuringDay} refused attempts over the day; selection webhook ${pending?.status}; oldest waiting (${head?.key}) tried ${head?.attempts} times`));
       await dept('/control/faults', { body: { downDepts: [] } });
       await waitFor('the down department catches up', async () => ((await dept('/control/state')).received[`${down}|selection:${pub.revision}`] ? true : null), 120_000, 500).catch(() => null);
       await new Promise((r) => setTimeout(r, 3000));
