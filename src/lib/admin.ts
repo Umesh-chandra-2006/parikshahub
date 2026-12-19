@@ -50,10 +50,21 @@ export function addAdminRoutes(app: express.Express, db: Db, keepTables: string[
       const seqs = (
         await db.execute(sql`select sequence_name from information_schema.sequences where sequence_schema = 'public'`)
       ).rows.map((r) => (r as { sequence_name: string }).sequence_name);
-      await db.transaction(async (tx) => {
-        if (tables.length) await tx.execute(sql.raw(`truncate table ${tables.map((t) => `"${t}"`).join(', ')} restart identity cascade`));
-        for (const s of seqs) await tx.execute(sql.raw(`alter sequence "${s}" restart`));
-      });
+      // A reset can race work still in flight (a worker or an upload writing as the tables are emptied):
+      // a deadlock aborts the whole truncate, so it is simply tried again.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await db.transaction(async (tx) => {
+            if (tables.length) await tx.execute(sql.raw(`truncate table ${tables.map((t) => `"${t}"`).join(', ')} restart identity cascade`));
+            for (const s of seqs) await tx.execute(sql.raw(`alter sequence "${s}" restart`));
+          });
+          break;
+        } catch (e) {
+          if ((e as { code?: string }).code !== '40P01' || attempt >= 5) throw e;
+          log.warn('demo reset: deadlock, trying again', { attempt });
+          await new Promise((r) => setTimeout(r, 500 * attempt));
+        }
+      }
       let objects = 0;
       for (const st of stores) objects += await st.clear();
       log.warn('demo reset: service data emptied', { tables: tables.length, objects });
