@@ -1,6 +1,6 @@
 // Phase 3 scenarios for M7: objections (9), a cancelled centre (3), a photo change (5).
 import { call, control, login, ok, urls, waitFor } from './api.js';
-import { seedWorld, waitSettled } from './platform.js';
+import { deadLetters, seedWorld, waitSettled } from './platform.js';
 import { rng } from './world.js';
 import { allSeats, answersFor, makeBatches, makeKey, photo, publicCandidates, publishAllocation, uploadAll } from './phase2.js';
 import { publishKeys, seatedWorld } from './phase3.js';
@@ -74,8 +74,17 @@ export const s9: Scenario = {
     const resent = await ok('POST', `${urls.scoring()}/admin/objections/decisions/${firstUpheld}/resend`, { token: reviewer });
     log(`  decisions made; a decision repeated; the refund instruction for ${resent.resent} objections sent again`);
     await waitSettled(reviewer, 1_800_000);
-
     const expectedUpheld = filed.reduce((t, f) => t + f.questions.filter((q) => UPHELD.has(q)).length, 0);
+    // The end state this scenario checks: every upheld objection refunded, or a dead letter. If the platform
+    // looked settled before it got there, the log says how much longer it took (a runner problem to fix).
+    const settledAt = Date.now();
+    const pre = await ok('GET', `${urls.payments()}/admin/objections/stats`, { token: reviewer });
+    await waitFor('every upheld objection refunded (or a dead letter)', async () => {
+      const x = await ok('GET', `${urls.payments()}/admin/objections/stats`, { token: reviewer });
+      return x.refundsDone >= expectedUpheld || (await deadLetters()) > 0 ? x : null;
+    }, 1_800_000, 2000);
+    await waitSettled(reviewer, 1_800_000);
+    log(`  at "settled": ${pre.refundsDone} of ${expectedUpheld} refunds done, ${pre.refundAttempts} attempts; all done ${Math.round((Date.now() - settledAt) / 1000)} s later`);
     const st = await ok('GET', `${urls.scoring()}/admin/objections/stats`, { token: reviewer });
     checks.push(check(`${total} objections: upheld and rejected exactly as decided`, (st.byStatus.upheld ?? 0) === expectedUpheld && (st.byStatus.rejected ?? 0) === total - expectedUpheld,
       `upheld ${st.byStatus.upheld}, rejected ${st.byStatus.rejected}; expected ${expectedUpheld} upheld`));
