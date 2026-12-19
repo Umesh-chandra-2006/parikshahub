@@ -128,6 +128,9 @@ jobs:
       - name: Scenario 18 (merit list deleted, rebuilt from history; trace and replay)
         if: always() && steps.up.outcome == 'success'
         run: bash scripts/ci-step.sh scenario-18 docker compose run --rm runner scenario 18 --seed 42
+      - name: Scenario 15 (attendance late and out of order; absent candidate's sheet flagged)
+        if: always() && steps.up.outcome == 'success'
+        run: bash scripts/ci-step.sh scenario-15 docker compose run --rm runner scenario 15 --seed 42
       - name: Memory used by each container
         if: always()
         run: |

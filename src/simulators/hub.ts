@@ -4,6 +4,9 @@
 //                (the request body stops mid-stream), and the upload stops
 //   resume       asks scanning what it already has and sends only the rest
 //   again        uploads the whole batch again, under the same or a new batch ID
+//   attendance   by default the centre's attendance (everyone in the batch present) is sent
+//                before the sheets; 'none' holds it back (the centre was offline), and
+//                POST /control/attendance sends records later, in whatever order they are given
 // Control API (x-control-token): POST /control/batches, /control/batches/:hub/:batch/resume,
 // /control/batches/:hub/:batch/again, GET /control/state, POST /control/reset.
 import { createHash } from 'node:crypto';
@@ -27,6 +30,13 @@ const Batch = z.object({
   centreId: z.number().int(),
   sheets: z.array(Sheet).min(1).max(5000),
   cutAfter: z.number().int().min(0).optional(),
+  attendance: z.enum(['with-batch', 'none']).default('with-batch'),
+});
+const Attendance = z.object({
+  hubId: z.string(),
+  centreId: z.number().int(),
+  shift: z.number().int(),
+  records: z.array(z.object({ candidateId: z.string().uuid(), status: z.enum(['present', 'absent']), seq: z.number().int().min(1) })).min(1).max(5000),
 });
 type BatchT = z.infer<typeof Batch> & { images: Buffer[] };
 type Report = { batchId: string; sent: number; outcomes: Record<string, number>; broken: boolean; completed: boolean; cutBytes?: number };
@@ -108,6 +118,16 @@ export async function main(): Promise<void> {
     return half.length;
   }
 
+  async function sendAttendance(a: z.infer<typeof Attendance>): Promise<unknown> {
+    const r = await send('attendance', `${scanningUrl}/hub/attendance`, {
+      method: 'POST',
+      headers: { ...headers(a.hubId), 'content-type': 'application/json' },
+      body: JSON.stringify({ centreId: a.centreId, shift: a.shift, records: a.records }),
+    });
+    if (!r.ok) throw new Error(`attendance: HTTP ${r.status} ${await r.text()}`);
+    return r.json();
+  }
+
   async function upload(b: BatchT, batchId: string, cutAfter?: number): Promise<Report> {
     const rep: Report = { batchId, sent: 0, outcomes: {}, broken: false, completed: false };
     const created = await send('create batch', `${scanningUrl}/hub/batches`, {
@@ -148,6 +168,9 @@ export async function main(): Promise<void> {
       const body = Batch.parse(req.body);
       const b: BatchT = { ...body, images: body.sheets.map(image) };
       held.set(`${b.hubId}/${b.batchId}`, b);
+      if (body.attendance === 'with-batch') {
+        await sendAttendance({ hubId: b.hubId, centreId: b.centreId, shift: b.shift, records: b.sheets.map((s) => ({ candidateId: s.candidateId, status: 'present' as const, seq: 1 })) });
+      }
       res.json(await upload(b, b.batchId, body.cutAfter));
     }),
   );
@@ -173,6 +196,11 @@ export async function main(): Promise<void> {
       const r = await fetch(`${scanningUrl}/hub/batches/${req.params.batch}`, { headers: headers(req.params.hub) });
       res.status(r.status).json(await r.json());
     }),
+  );
+  // The centre's attendance, sent late (records in the order given).
+  app.post(
+    '/control/attendance',
+    h(async (req, res) => res.json(await sendAttendance(Attendance.parse(req.body)))),
   );
   app.get('/control/state', (_req, res) => res.json({ batches: held.size, reports }));
   app.post('/control/reset', (_req, res) => {

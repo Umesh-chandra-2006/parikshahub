@@ -82,3 +82,23 @@ export const conflicts = pgTable(
   },
   (t) => ({ once: unique('conflict_once').on(t.sheetId, t.sha256) }),
 );
+
+/**
+ * Attendance as each centre recorded it, one row per record. A centre numbers its
+ * records (seq, rising), so records that arrive hours late or out of order still
+ * give one answer: for each candidate and shift, the record with the highest seq.
+ * status: present | absent
+ */
+export const attendance = pgTable(
+  'attendance',
+  {
+    candidateId: uuid('candidate_id').notNull(),
+    shift: smallint('shift').notNull(),
+    seq: integer('seq').notNull(),
+    status: text('status').notNull(),
+    centreId: integer('centre_id').notNull(),
+    hubId: text('hub_id').notNull(),
+    receivedAt: timestamp('received_at', { withTimezone: true }).notNull(),
+  },
+  (t) => ({ pk: primaryKey({ columns: [t.candidateId, t.shift, t.seq] }), byCentre: index('attendance_centre').on(t.centreId, t.shift) }),
+);

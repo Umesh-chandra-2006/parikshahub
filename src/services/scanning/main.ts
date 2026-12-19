@@ -22,7 +22,7 @@ import { addAdminRoutes, addFaultRoutes } from '../../lib/admin.js';
 import { raiseAlert } from '../../lib/alerts.js';
 import { openStore } from '../../lib/storage.js';
 import { newId } from '../../lib/trace.js';
-import { batches, conflicts, sheets, uploads } from './schema.js';
+import { attendance, batches, conflicts, sheets, uploads } from './schema.js';
 
 export async function main(): Promise<void> {
   const { db, redis } = await boot({ service: 'scanning', relay: true });
@@ -164,6 +164,44 @@ export async function main(): Promise<void> {
     }),
   );
 
+  // Attendance from a centre, sent through its district hub, possibly hours late and out of order
+  // (scenario 15). Each record is kept as sent; a record already held is ignored, so a resend is
+  // harmless. New records are announced once (attendance.recorded); scoring decides from the
+  // highest seq per candidate and shift. The same seq with a different status is refused.
+  app.post(
+    '/hub/attendance',
+    h(async (req, res) => {
+      const hubId = hubAuth(req);
+      const b = z
+        .object({
+          centreId: z.number().int(),
+          shift: z.number().int().min(0).max(2),
+          records: z.array(z.object({ candidateId: z.string().uuid(), status: z.enum(['present', 'absent']), seq: z.number().int().min(1) })).min(1).max(5000),
+        })
+        .parse(req.body);
+      const now = clock.now();
+      const out = await db.transaction(async (tx) => {
+        const fresh = await tx
+          .insert(attendance)
+          .values(b.records.map((r) => ({ ...r, shift: b.shift, centreId: b.centreId, hubId, receivedAt: now })))
+          .onConflictDoNothing()
+          .returning({ candidateId: attendance.candidateId, seq: attendance.seq, status: attendance.status });
+        const freshKey = new Set(fresh.map((f) => `${f.candidateId}:${f.seq}`));
+        const old = b.records.filter((r) => !freshKey.has(`${r.candidateId}:${r.seq}`));
+        if (old.length) {
+          const held = (await tx.execute(sql`select candidate_id, seq, status from attendance where shift = ${b.shift}
+            and (candidate_id, seq) in (select * from unnest(${`{${old.map((r) => r.candidateId).join(',')}}`}::uuid[], ${`{${old.map((r) => r.seq).join(',')}}`}::int[]))`)).rows as { candidate_id: string; seq: number; status: string }[];
+          const heldStatus = new Map(held.map((r) => [`${r.candidate_id}:${r.seq}`, r.status]));
+          const clash = old.find((r) => heldStatus.get(`${r.candidateId}:${r.seq}`) !== r.status);
+          if (clash) throw new HttpError(409, `record ${clash.seq} for a candidate was already received with a different status`);
+        }
+        if (fresh.length) await emit(tx, makeEvent('attendance.recorded', 1, `${b.centreId}/${b.shift}`, 1, { centreId: b.centreId, shift: b.shift, hubId, records: fresh }));
+        return { received: b.records.length, new: fresh.length };
+      });
+      res.json(out);
+    }),
+  );
+
   // Invariant 10: a candidate sees only their own sheet image.
   app.get(
     '/sheets/me/:shift/image',
@@ -186,6 +224,7 @@ export async function main(): Promise<void> {
         uploadsByOutcome: Object.fromEntries((await count(sql`select outcome, count(*)::int as n from uploads group by outcome`)).map((r: any) => [r.outcome, r.n])),
         batchesByStatus: Object.fromEntries((await count(sql`select status, count(*)::int as n from batches group by status`)).map((r: any) => [r.status, r.n])),
         openConflicts: ((await count(sql`select count(*)::int as n from conflicts where status = 'open'`))[0] as any).n,
+        attendanceRecords: ((await count(sql`select count(*)::int as n from attendance`))[0] as any).n,
       });
     }),
   );

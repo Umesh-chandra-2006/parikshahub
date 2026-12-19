@@ -4,8 +4,9 @@
 // audit store is append-only, that one trace ID follows a request across
 // services, and that a replay into a consumer's queue changes nothing it already has.
 import { createHash } from 'node:crypto';
-import { call, login, ok, urls } from './api.js';
-import { waitSettled } from './platform.js';
+import { call, control, login, ok, urls } from './api.js';
+import { alerts, waitSettled } from './platform.js';
+import { rng } from './world.js';
 import { oracleMerit, type OracleSheet } from './oracle.js';
 import { answersFor, makeBatches, makeKey, photo, uploadAll } from './phase2.js';
 import { currentNormalisation, pages, publishKeys, revise, seatedWorld } from './phase3.js';
@@ -122,6 +123,98 @@ export const s18: Scenario = {
     const other = await call('GET', `${urls.audit()}/admin/trace/${traceId}`, { token: p0.token });
     checks.push(check('a candidate cannot read the audit trail', other.status === 403, `HTTP ${other.status}`));
     log(`  merit list rebuilt in ${rb.ms} ms; results read model rebuilt from the audit history in ${rr.ms} ms`);
+    return checks;
+  },
+};
+
+// ---------------------------------------------------------------- scenario 15
+export const s15: Scenario = {
+  id: 15,
+  title: 'Attendance from an offline centre arrives hours late and out of order; a sheet for a candidate marked absent is flagged, not scored',
+  defaultScale: 3_000,
+  scaleUnit: 'candidates',
+  needs: ['applications', 'payments', 'allocation', 'scanning', 'hub', 'scoring'],
+  async run(ctx) {
+    const { seed, reviewer, log } = ctx;
+    const checks: StepCheck[] = [];
+    const w = await seatedWorld(ctx, 0, 'S15');
+    const keys = { 0: makeKey(seed, 0), 1: makeKey(seed, 1), 2: makeKey(seed, 2) } as Record<number, string[]>;
+    await publishKeys(keys, 'provisional', 'provisional key');
+    const answers = new Map(w.seats.map((s, i) => [s.candidateId, answersFor(seed, i, keys[s.shift])]));
+    const batches = makeBatches(w.seats, w.centres, answers, 'S15');
+    // The offline centre: its largest batch. Some of its candidates were absent; some of those still have a sheet.
+    const off = [...batches].sort((a, b) => b.sheets.length - a.sheets.length)[0];
+    const k = Math.max(2, Math.floor(off.sheets.length / 40));
+    const ids = off.sheets.map((s) => s.candidateId);
+    const absentWithSheet = ids.slice(0, k); // [absent 1]
+    const nowPresent = ids.slice(k, 2 * k); // [absent 1, present 2]: corrected to present
+    const nowAbsent = ids.slice(2 * k, 3 * k); // [present 1, absent 2]: corrected to absent, sheet uploaded
+    const absentNoSheet = ids.slice(3 * k, 4 * k); // [absent 1], and no sheet
+    const noSheet = new Set(absentNoSheet);
+    off.sheets = off.sheets.filter((s) => !noSheet.has(s.candidateId));
+    const offline = { ...off, attendance: 'none' as const };
+    await uploadAll(batches.map((b) => (b === off ? offline : b)));
+    await waitSettled(reviewer);
+    const flaggedExpected = new Set([...absentWithSheet, ...nowAbsent]);
+    log(`  ${w.seats.length - noSheet.size} sheets uploaded; centre ${off.centreId} shift ${off.shift} is offline: ${off.sheets.length} sheets, attendance not sent`);
+
+    // Before the attendance arrives: the offline centre's sheets are held, not scored, and nothing can be published.
+    const st0 = await ok('GET', `${urls.scoring()}/admin/scoring/status`, { token: reviewer });
+    const kv = (shift: number) => st0.perShift.find((p: any) => p.shift === shift).keyVersion;
+    const scoredIds = async () => new Set((await pages<any>((o) => `${urls.scoring()}/admin/scores?shift=${off.shift}&keyVersion=${kv(off.shift)}&offset=${o}&limit=10000`, 'scores', reviewer)).map((s) => s.candidateId));
+    const early = await scoredIds();
+    const offScored = off.sheets.filter((s) => early.has(s.candidateId)).length;
+    const controller = await login('controller');
+    const nowMs = (await ok('GET', `${urls.applications()}/admin/clock`)).nowMs as number;
+    const pubTry = await call('POST', `${urls.scoring()}/admin/publications`, { token: controller, body: { kind: 'provisional', announceAt: new Date(Math.ceil((nowMs + 600_000) / 60_000) * 60_000).toISOString(), reason: 'provisional result' } });
+    checks.push(check('before its attendance arrives, none of the offline centre\'s sheets is scored, and scoring says it is waiting for attendance', offScored === 0 && st0.awaitingAttendance === off.sheets.length,
+      `${offScored} of ${off.sheets.length} scored; status awaitingAttendance=${st0.awaitingAttendance}`));
+    checks.push(check('a result cannot be published while attendance is missing', pubTry.status === 409, `HTTP ${pubTry.status}`));
+
+    // Hours later the centre comes back online. Its records arrive in chunks, newest chunk first, shuffled, one chunk twice.
+    await ok('POST', `${urls.applications()}/admin/clock/advance`, { token: reviewer, body: { to: new Date(nowMs + 5 * 3_600_000).toISOString() } });
+    type Rec = { candidateId: string; status: 'present' | 'absent'; seq: number };
+    const first: Rec[] = [];
+    const second: Rec[] = [];
+    for (const id of [...ids]) {
+      if (absentWithSheet.includes(id) || absentNoSheet.includes(id)) first.push({ candidateId: id, status: 'absent', seq: 1 });
+      else if (nowPresent.includes(id)) { first.push({ candidateId: id, status: 'absent', seq: 1 }); second.push({ candidateId: id, status: 'present', seq: 2 }); }
+      else if (nowAbsent.includes(id)) { first.push({ candidateId: id, status: 'present', seq: 1 }); second.push({ candidateId: id, status: 'absent', seq: 2 }); }
+      else first.push({ candidateId: id, status: 'present', seq: 1 });
+    }
+    const r = rng(seed * 15);
+    const shuffle = <T,>(xs: T[]) => xs.map((x) => [r(), x] as const).sort((a, b) => a[0] - b[0]).map(([, x]) => x);
+    const half = Math.ceil(first.length / 2);
+    const chunks = [shuffle(second), shuffle(first.slice(half)), shuffle(first.slice(0, half))]; // corrections first
+    for (const c of [...chunks, chunks[1]]) {
+      if (c.length) await ok('POST', `${urls.hub()}/control/attendance`, { headers: control(), body: { hubId: off.hubId, centreId: off.centreId, shift: off.shift, records: c } });
+    }
+    await waitSettled(reviewer);
+    const norm = await currentNormalisation(reviewer, 'normalisation once attendance is in');
+    log(`  attendance arrived 5 hours late in ${chunks.length + 1} chunks (corrections first, one chunk twice); normalisation ${norm.version}`);
+
+    // Absent candidates' sheets are flagged and not scored; everyone else is.
+    const fl = await call('GET', `${urls.scoring()}/admin/sheets/flagged`, { token: reviewer });
+    const flagged = new Set<string>(fl.status === 200 ? fl.body.sheets.map((s: any) => s.candidateId) : []);
+    const sameSet = flagged.size === flaggedExpected.size && [...flaggedExpected].every((x) => flagged.has(x));
+    checks.push(check('exactly the sheets of candidates whose latest record says absent are flagged (records applied by sequence, not arrival)', fl.status === 200 && sameSet,
+      `HTTP ${fl.status}; ${flagged.size} flagged, expected ${flaggedExpected.size} (${absentWithSheet.length} absent, ${nowAbsent.length} corrected to absent); ${nowPresent.length} corrected to present`));
+    const late = await scoredIds();
+    const flaggedScored = [...flaggedExpected].filter((id) => late.has(id)).length;
+    const presentUnscored = off.sheets.filter((s) => !flaggedExpected.has(s.candidateId) && !late.has(s.candidateId)).length;
+    checks.push(check('a flagged sheet is not scored; every present candidate\'s sheet is', flaggedScored === 0 && presentUnscored === 0, `${flaggedScored} flagged sheets scored, ${presentUnscored} present sheets unscored`));
+    const marks = await pages<Mark>((o) => `${urls.scoring()}/admin/marks?normVersion=${norm.version}&offset=${o}&limit=10000`, 'marks', reviewer);
+    const present: OracleSheet[] = w.seats.filter((s) => !noSheet.has(s.candidateId) && !flaggedExpected.has(s.candidateId))
+      .map((s) => ({ candidateId: s.candidateId, applicationNo: s.applicationNo, dob: w.dob.get(s.candidateId)!, shift: s.shift, answers: answers.get(s.candidateId)! }));
+    const oracle = new Map(oracleMerit(present, keys).map((m) => [m.candidateId, m]));
+    const differs = marks.filter((m) => { const e = oracle.get(m.candidateId); return !e || e.rank !== m.rank || e.normalisedC !== m.normalisedC; }).length;
+    checks.push(check('normalisation and merit leave the absent out, and equal the oracle over present candidates only', marks.length === present.length && differs === 0, `${marks.length} marks, oracle ${present.length}, ${differs} differ`));
+    const al = (await alerts(reviewer)).filter((a) => a.kind === 'sheet-from-absent-candidate');
+    checks.push(check('someone is told about each flagged sheet', new Set(al.map((a: any) => a.candidateId)).size === flaggedExpected.size, `${al.length} alerts`));
+    const held = await ok('GET', `${urls.scanning()}/admin/sheets?candidateId=${absentWithSheet[0]}`, { token: reviewer });
+    checks.push(check('the flagged sheet is kept (not lost): scanning still holds it and its image', held.sheets.length === 1, `status ${held.sheets[0]?.status}`));
+    const pub = await call('POST', `${urls.scoring()}/admin/publications`, { token: controller, body: { kind: 'provisional', announceAt: new Date(Math.ceil((nowMs + 5 * 3_600_000 + 600_000) / 60_000) * 60_000).toISOString(), reason: 'provisional result' } });
+    checks.push(check('with attendance complete, the result can be published', pub.status === 201, `HTTP ${pub.status}`));
     return checks;
   },
 };
