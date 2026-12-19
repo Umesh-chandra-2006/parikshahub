@@ -23,8 +23,9 @@ Status: `todo`, `doing`, `done`, `blocked`. "done" means proven by a passing tes
 - done: web front end (React + Vite) served and forwarding a candidate's request, checked in CI (e093085, run 50458872495); screens not exercised by a test
 - done: seed-demo with cards, sheets and a provisional result, run in CI at 3,000 (e093085)
 - done: solution document for Minimum (requirements, decisions 16 to 27, DR-9 to DR-16, diagram)
-- doing: deployment script `scripts/deploy-local.sh`; CI job `deploy-check` runs it from a clean clone and fetches the site through its tunnel URL. Not run on the owner's machine (local Docker down)
-- todo: tag `v1-minimum` once 1, 2, 4, 7 and 10 pass on one commit
+- done: deployment script `scripts/deploy-local.sh`, proven by CI job `deploy-check` through its public tunnel URL (b0b91fa); not yet run on the owner's machine
+- done: tag `v1-minimum` on b0b91fa (CI run 50465602511: 1, 2, 4, 7, 10 all PASS)
+- done: local run on the owner's machine: unit, 1, 4 (2,000), 7 (400) PASS; 10 see PROGRESS
 - todo: measure scenario 4 at a larger scale (workflow_dispatch input scale4)
 - todo: measure peak memory during scenario 2
 

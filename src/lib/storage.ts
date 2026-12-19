@@ -85,7 +85,9 @@ export async function openStore(bucket: string): Promise<Store> {
         const r = await s3.send(new ListObjectsV2Command({ Bucket: bucket, MaxKeys: 1000 }));
         const keys = (r.Contents ?? []).map((o) => ({ Key: o.Key! }));
         if (keys.length === 0) return n;
-        await s3.send(new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: keys, Quiet: true } }));
+        const d = await s3.send(new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: keys, Quiet: true } }));
+        // Refused deletes come back here, not as an exception; without this check the loop would list them forever.
+        if (d.Errors?.length) throw new Error(`${bucket}: ${d.Errors.length} objects not deleted, first: ${d.Errors[0].Key} ${d.Errors[0].Code}`);
         n += keys.length;
       }
     },

@@ -27,6 +27,12 @@
 | Scenario 10 | **FAIL** | 3,000 | 42 | 6081218 | CI run 50460235042 | a real bug: status called a normalisation of 1,045 sheets current after the rest were scored; fixed in ba4badc (current = same input hash) |
 | Demo data | **FAIL** | 3,000 | 42 | 6081218 | CI run 50460235042 | the hub simulator gave up on one network error ("fetch failed"); it now resends (ba4badc) |
 | Deploy check | **FAIL** | | | 6081218 | CI run 50460235042 | cause not visible: its annotation was empty (fallback added in ba4badc) |
+| **All five, one commit** | **PASS**: 1, 2 (900,000, 1,750 s, admit cards received all 900,000 seats), 4 (20,000 cards, 179 a second), 7, 10; demo data, web, deploy check | as above | 42 | b0b91fa (tag `v1-minimum`) | CI run 50465602511 | |
+| Deploy check | PASS: `deploy-local.sh` from a clean clone, APP_ENV=demo, public trycloudflare URL served the app and the demo candidate's card | 9,000 demo candidates | 42 | b0b91fa | CI run 50465602511 | |
+| Local: unit tests | PASS (15/15) | | | f142358 + local fixes | owner's machine, Docker 29.4.3, 3.5 GB VM | 39 s |
+| Local: scenario 1 | PASS | 20 | 42 | same | owner's machine | 57 s |
+| Local: scenario 4 | PASS | 2,000 cards, worker killed; 14 cards a second | 42 | same | owner's machine | 172 s |
+| Local: scenario 7 | FAIL at 2,000 (runner's call to the hub simulator exceeded 5 min; uploads under 1 a second); PASS at 400 | 400 | 42 | same | owner's machine | 733 s |
 | Test-first run | scenarios 4, 7, 10 FAIL as expected | | 42 | c43668d | CI run 50457635036 | the services did not exist yet; the runner timed out waiting for them |
 
 Scenario 2 measured figures (CI runner, `ubuntu-latest`). At 282b37a, with the new seat events: seeding 844 s, publish run 37 s (including writing 900 `seats.allocated` events), verify run 32 s, identical hashes. At 0c9c23c: seeding 1,582 s, publish 29 s, verify 29 s. Seeding time varies between runners.
@@ -64,7 +70,10 @@ Build decisions are recorded in `docs/solution.md` section 2 (items 11 and 13 to
 - `candidate.photo.changed` has no consumer yet: a photo change does not reissue the card until scenario 5 (M7).
 - Bulk seeding at 9 lakh takes 13 to 26 minutes in CI, because the challan import settles one applicant at a time.
 
+## Local machine (measured 19 Dec)
+
+Docker Desktop 29.4.3 on the owner's machine (7.4 GB RAM, 3.5 GB for Docker, about 1 GB free while running) runs the whole platform, but 10 to 100 times slower than CI: admit cards at 14 a second (CI 179), sheet uploads under 1 a second (CI about 60). The first Postgres start took about 8 minutes. The earlier "engine dies during image pulls" was compose building the same image 16 times in parallel (fixed in b0b91fa: one build, 60 to 190 s). Full-scale scenarios therefore run in CI; the machine runs them at small scale.
+
 ## Blocked
 
-- **Local Docker on the owner's machine:** not running at the start of this session (the Docker Desktop engine pipe does not exist). Work continued through GitHub Actions. Nothing has been run on the local machine.
-- **Public URL:** `scripts/deploy-local.sh` is written but has not been run: it needs Docker running on the owner's machine. The owner runs it with `bash scripts/deploy-local.sh`.
+- **Public URL:** `scripts/deploy-local.sh` is proven in CI (b0b91fa) but has not been run on the owner's machine: the owner asked for Docker to be stopped at the end of this session. Run `bash scripts/deploy-local.sh` there and record the URL in the README.
