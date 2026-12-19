@@ -78,8 +78,10 @@ services:
       interval: 5s
       retries: 40
 
+  # MinIO stopped publishing images on Docker Hub; this is MinIO built by Chainguard,
+  # pinned by digest so every clone runs the same bytes. It has no shell, so no healthcheck.
   minio:
-    image: minio/minio:RELEASE.2024-10-13T13-34-11Z
+    image: cgr.dev/chainguard/minio@sha256:a9e0dbb756a51d4fdbf529f1b8918ef497578517cb964d9a1c57ab7978dacd4a
     restart: unless-stopped
     mem_limit: 256m
     command: ["server", "/data", "--console-address", ":9001"]
@@ -88,10 +90,6 @@ services:
       MINIO_ROOT_PASSWORD: ${MINIO_PASS:-dev-only-minio}
     volumes: [miniodata:/data]
     ports: ["9001:9001"]
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 5s
-      retries: 40
 
   # ---------- module 1: applications and payments ----------
   applications:

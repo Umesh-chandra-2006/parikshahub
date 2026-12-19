@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Runs a CI command, keeps its output, and publishes the last part as an
+# annotation (notice on success, error on failure). Annotations are readable
+# on the run page without logging in, so results can be recorded from them.
+#   scripts/ci-step.sh <label> <command...>
+label="$1"; shift
+set -o pipefail
+"$@" 2>&1 | tee step.log
+status=$?
+# Keep the summary lines and every FAIL line; annotations are limited in size.
+summary=$(grep -E 'PASS|FAIL|N/A|===|Summary|scenario|seeded|run (published|done)|Error|error' step.log | tail -n 60 | tr -d '\r' | sed 's/%/%25/g' | tr '\n' '|' | tail -c 3800)
+if [ $status -eq 0 ]; then
+  echo "::notice title=${label} PASSED::${summary}"
+else
+  echo "::error title=${label} FAILED (exit ${status})::${summary}"
+fi
+exit $status
