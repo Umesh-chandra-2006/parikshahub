@@ -1,12 +1,12 @@
 openapi: 3.0.3
 info:
   title: ParikshaHub
-  version: 0.3.0
+  version: 0.4.0
   description: |
-    Public, staff and admin endpoints for modules M0 to M5. Each service listens on
+    Public, staff and admin endpoints for modules M0 to M7. Each service listens on
     its own port (local defaults: applications 8081, payments 8082, allocation 8083,
-    admit-cards 8084, scanning 8085, scoring 8086, gateway simulator 8090, hub
-    simulator 8091). The web front end on 8080 forwards /api/<service>/<path> to
+    admit-cards 8084, scanning 8085, scoring 8086, results 8087, notifications 8088, gateway simulator 8090, hub
+    simulator 8091, SMS 8092, WhatsApp 8093 and department 8094 simulators). The web front end on 8080 forwards /api/<service>/<path> to
     each service unchanged, so the same paths work through the public URL. Every response carries `x-trace-id`; send your own
     `x-trace-id` header to follow a request across services.
     Admin routes need a staff token from `POST /auth/login`. Clock, reset and fault
@@ -24,6 +24,10 @@ servers:
     description: scanning
   - url: http://localhost:8086
     description: scoring
+  - url: http://localhost:8087
+    description: results (read model)
+  - url: http://localhost:8088
+    description: notifications
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer }
@@ -378,3 +382,155 @@ paths:
       summary: "Empty this service's data (reviewer; local, CI or DEMO_RESET_ENABLED only)"
       security: [{ bearer: [] }]
       responses: { '200': { description: ok }, '403': { description: disabled here } }
+
+  # ---------------------------------------------------------------- M6: results read model (8087)
+  /results/me:
+    get:
+      summary: "The candidate's own result (candidate). Shown only from the announced minute and only when every mark batch of that normalisation has arrived; each result shows its image hash, key version and normalisation version, and every revision explains what changed."
+      security: [{ bearer: [] }]
+      responses: { '200': { description: "{ published, results: [revision, kind, announceAt, normalisedC, rank, trace, changes] }" }, '401': { description: no login } }
+  /cards/me:
+    get:
+      summary: "The candidate's admit card status from the read model (ready, replaced, not_issued); answers while admit-cards is stopped"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: card status } }
+  /verify/{token}:
+    get:
+      summary: "QR check from the read model (public): valid, or why not (replaced, not issued by the board). No personal details."
+      parameters: [{ name: token, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: "{ valid, reason?, centreCode, shift }" } }
+  /admin/results/rebuild:
+    post:
+      summary: "Empty the read model and rebuild it from scoring's and admit-cards' event history (GET /admin/events on each producer) (reviewer)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: "{ applied: counts per event type, ms }" } }
+  /admin/results/digest:
+    get:
+      summary: "A hash of every read-model table, to compare a rebuild with the live model (reviewer)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: digests and row counts } }
+  /admin/events:
+    get:
+      summary: "Every service: page through its own published events, for read-model rebuilds (reviewer or service token)"
+      parameters:
+        - { name: types, in: query, required: true, schema: { type: string }, description: comma-separated event types }
+        - { name: after, in: query, schema: { type: integer } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 500 } }
+      security: [{ bearer: [] }]
+      responses: { '200': { description: "{ events: [envelope], last }" } }
+  /admin/faults/down:
+    post:
+      summary: "Every service: hold the named components down (killed with SIGKILL, kept from restarting) (reviewer; local, CI or demo reset only)"
+      security: [{ bearer: [] }]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { components: { type: array, items: { type: string } } } } } } }
+      responses: { '200': { description: ok } }
+    delete:
+      summary: "Let held-down components start again (reviewer)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: "{ cleared }" } }
+  /admin/faults/crash:
+    delete:
+      summary: "Disarm every crash switch (reviewer; part of a reset)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: "{ cleared }" } }
+  /admin/faults/boots/{component}:
+    get:
+      summary: "How many times a component has started (proves a kill was real and it restarted) (reviewer)"
+      security: [{ bearer: [] }]
+      parameters: [{ name: component, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: "{ boots }" } }
+  /admin/alerts:
+    get:
+      summary: "Alerts raised (dead letters, corrupt sheet images, unreached candidates) (reviewer, controller)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: alerts } }
+
+  # ---------------------------------------------------------------- M7: notifications (8088)
+  /admin/notices:
+    post:
+      summary: "Create a notice for every known applicant (controller, reviewer). Idempotent by key. SMS for as many as the SMS rate can reach by the deadline, WhatsApp for the rest."
+      security: [{ bearer: [] }]
+      requestBody: { content: { application/json: { schema: { type: object, required: [key, kind, text], properties: { key: { type: string }, kind: { type: string }, text: { type: string }, priority: { type: string, enum: [urgent, bulk] } } } } } }
+      responses: { '200': { description: "{ id, recipients, sms, whatsapp }" } }
+    get:
+      summary: "A notice's progress, found by its key (for example moved:<moveId>)"
+      security: [{ bearer: [] }]
+      parameters: [{ name: key, in: query, required: true, schema: { type: string } }]
+      responses: { '200': { description: progress }, '404': { description: no such notice } }
+  /admin/notices/{id}:
+    get:
+      summary: "Progress: queued, sent, delivered, no receipt, fallbacks, reached, open, and the rate and window configuration"
+      security: [{ bearer: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: progress } }
+  /admin/notices/{id}/no-receipt:
+    get:
+      summary: "The messages with no delivery receipt within the window (the unreached, found)"
+      security: [{ bearer: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: references } }
+  /receipts/{channel}:
+    post:
+      summary: "Vendor delivery receipt (sms or whatsapp), signed with x-vendor-signature (HMAC-SHA256 of the body under that vendor's key). A late receipt is counted and changes nothing."
+      parameters: [{ name: channel, in: path, required: true, schema: { type: string, enum: [sms, whatsapp] } }]
+      responses: { '200': { description: recorded }, '401': { description: bad signature } }
+  /admin/webhooks:
+    get:
+      summary: "Department webhooks and their attempts (reviewer, controller)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: webhooks } }
+
+  # ---------------------------------------------------------------- M7: objections (scoring 8086, payments 8082)
+  /objections:
+    post:
+      summary: "scoring: object to questions of the candidate's own shift while its key is provisional (candidate). 100 rupees a question; counts once the fee is paid."
+      security: [{ bearer: [] }]
+      requestBody: { content: { application/json: { schema: { type: object, required: [questions], properties: { questions: { type: array, items: { type: integer, minimum: 1, maximum: 150 } } } } } } }
+      responses: { '200': { description: "{ groupId, amountPaise, objectionIds }" }, '409': { description: key already final } }
+  /objections/me:
+    get:
+      summary: "scoring: the candidate's own objections and their status"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: objections } }
+  /admin/objections/decisions:
+    post:
+      summary: "scoring: decide a question of a shift, upheld or rejected (subject expert, reviewer). Upheld objections are refunded exactly once."
+      security: [{ bearer: [] }]
+      responses: { '200': { description: decision } }
+  /admin/objections/decisions/{id}/resend:
+    post:
+      summary: "scoring: send a decision's refund instructions again (they are idempotent) (reviewer)"
+      security: [{ bearer: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: ok } }
+  /fees/objections/me:
+    get:
+      summary: "payments: the candidate's objection fees and refunds"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: fees and refunds } }
+  /fees/objections/{groupId}/pay:
+    post:
+      summary: "payments: start paying an objection fee (owner only); returns the gateway checkout"
+      security: [{ bearer: [] }]
+      parameters: [{ name: groupId, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: checkout }, '403': { description: not your objection } }
+
+  # ---------------------------------------------------------------- M7: centre changes (allocation 8083)
+  /admin/centres/{id}/cancel:
+    post:
+      summary: "Cancel a centre after publication: only its candidates move, same shift, spare seats only, accessible candidates first; all or nothing. Asking again changes nothing. Emits seats.allocated (moved seats) and candidates.moved. (controller, reviewer)"
+      security: [{ bearer: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      requestBody: { content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string } } } } } }
+      responses: { '200': { description: "{ moveId, moved, alreadyCancelled }" }, '409': { description: not enough spare seats; nothing moved } }
+  /admin/candidates/{id}/move:
+    post:
+      summary: "Move one candidate to a spare seat at another centre in the same shift (controller, reviewer)"
+      security: [{ bearer: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: "{ moveId, moved }" }, '409': { description: no spare seat } }
+  /admin/moves:
+    get:
+      summary: "Every move: who, from, to, why, when (controller, reviewer)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: moves } }

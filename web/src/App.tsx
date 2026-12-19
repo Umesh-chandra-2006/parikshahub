@@ -86,7 +86,7 @@ function Apply() {
 }
 
 function Verify({ token }: { token: string }) {
-  const [r, err] = useLoad(() => api('admit-cards', `/verify/${encodeURIComponent(token)}`), [token]);
+  const [r, err] = useLoad(() => api('results', `/verify/${encodeURIComponent(token)}`), [token]);
   return (
     <Box title="Admit card check">
       <Err e={err} />
@@ -101,7 +101,7 @@ function Candidate() {
   const [me, meErr] = useLoad(() => api('applications', '/candidates/me'));
   const [fee, feeErr, reloadFee] = useLoad(() => api('payments', '/fees/me'));
   const [card, cardErr, reloadCard] = useLoad(() => api('admit-cards', '/cards/me'));
-  const [scores, scoreErr] = useLoad(() => api('scoring', '/scores/me'));
+  const [scores, scoreErr] = useLoad(() => api('results', '/results/me'));
   const [photo, setPhoto] = useState<File | null>(null);
   return (
     <>

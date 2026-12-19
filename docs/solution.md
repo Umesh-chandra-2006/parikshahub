@@ -117,6 +117,22 @@ Status: **Minimum level (modules M0 to M5)**. Each section grows with the build.
 
 **DR-16 Results gated by the announced minute in scoring (for now).** Until the results read model (M6) exists, `GET /scores/me` shows only publications whose minute has passed on the platform clock, read fresh from Redis on every request. M6 moves lookups to a read model that stays up without scoring.
 
+**DR-17 Results come from a read model built from events.** The results service keeps its own copy of cards, keys, normalisations and marks, filled by `results-projector` from `cards.issued`, `cards.superseded`, `answer_key.published`, `normalisation.computed`, `marks.computed` and `result.publication.scheduled`. Every projection is an idempotent upsert that does not depend on order (a superseded card stays superseded), so a rebuild from history can run while live events arrive. A result is shown only when its publication's minute has passed on the platform clock and every mark batch of that normalisation has arrived, so a half-projected result is never shown. Scenario 12 holds scoring, scoring-worker, admit-cards and card-worker down while 20 candidates read results, card status and QR checks. Rejected: reading scoring's tables (forbidden) and a cache in front of scoring (it would stop when scoring stops).
+
+**DR-18 Marks travel as batch events built in Postgres.** In the normalisation transaction, scoring-worker writes `marks.computed` events of 1,000 marks each with one `insert ... select` (as DR-9 does for seats). The read model needs no call back to scoring.
+
+**DR-19 The read model stores a hash of the QR token.** `cards.issued` carries SHA-256 of the token, never the token. The read model can check a scanned QR without being able to make one.
+
+**DR-20 Faults kill real processes, and the tests prove it.** In a container Node runs as PID 1, and Linux does not deliver SIGKILL that a PID 1 process sends itself, so until eb647ad the crash switch logged "killing" and the process carried on. Scenario 4's claim of a SIGKILLed worker in Phase 2 was therefore wrong: the worker did not die. Fixed with `init: true` (tini is PID 1, Node is a child) plus an `exit(137)` fallback, and a boot counter in Redis that scenarios 4, 11 and 13 check before and after ("fired 1; restarted 1"). A "down" switch holds a component down (it kills itself on every start while set) for scenario 12.
+
+**DR-21 Notifications are rows, not broker messages.** A notice becomes one delivery row per candidate and channel, with a unique (notice, candidate, channel) index, so no bug or redelivery can send twice on one channel. Workers pull rows at the vendor's configured rate (urgent first, `for update skip locked`), so 9 lakh messages never wait in RabbitMQ, and a crash leaves at most the rows in "sending", which are resent under the same vendor reference (the vendor delivers a reference once). Phone numbers are fetched from applications by the channel workers only, never put in events. The SMS and WhatsApp channels are split by configuration: SMS for as many as `SMS_RATE_PER_SEC x NOTICE_DEADLINE_MS` allows, the rest WhatsApp. An SMS with no receipt within `SMS_RECEIPT_WINDOW_MS` becomes a WhatsApp delivery, never a second SMS. The WhatsApp rate of 400 a second is our assumption, not the brief's.
+
+**DR-22 Objections: the fee in payments, the decision in scoring, the refund once.** Scoring records objections (only while the key is provisional, 100 rupees a question) and emits `objections.filed`; payments creates the fee order and settles it through the gateway like the application fee. An upheld question emits `objections.upheld`; payments writes one refund row per objection (primary key), and the reconciler calls the gateway's refund with `RF-<objectionId>` as the idempotency key until it answers. Repeated decisions, resent instructions and a gateway that times out on the first refund call all end in one refund per upheld objection (scenario 9).
+
+**DR-23 A cancelled centre moves only its own candidates.** Allocation moves them, in one transaction, into spare seats of the same shift: accessible candidates first, then by preference order and nearest district, at the centre with most spare seats. If anyone cannot be placed, nothing moves and the call says so (a person decides). The moved seats go out as `seats.allocated` with a newer sequence, so admit cards supersedes those cards and reissues them through the urgent queue; `candidates.moved` makes notifications tell each of them once (notice key `moved:<moveId>`). Rejected: re-running the whole allocation (it would move people whose centre is fine).
+
+**DR-24 A photo change reissues only that card.** Admit cards consumes `candidate.photo.changed`: a generated card with an older photo is superseded and reissued urgently, ahead of any bulk run; no card yet, or an urgent card still pending, needs nothing (it will print the latest photo).
+
 ## 5. Extra dependencies and why
 
 | Dependency | Why |
@@ -158,7 +174,6 @@ Not yet measured: scenario 4 at the full 9 lakh cards (a `workflow_dispatch` inp
 - Tokens are HMAC-signed with one shared key that every service verifies, including the short-lived service tokens. A service that leaked the key could mint tokens. Asymmetric signing would fix this; it was deferred to keep the code small.
 - Every service uses the same MinIO login. Buckets are separate per service, and each service opens only its own, but the store does not enforce it. Per-service MinIO users are the fix.
 - Scoring knows only the sheets scanning has announced. It cannot yet tell that a hub never uploaded a sheet for a present candidate; that needs attendance (scenario 15).
-- `candidate.photo.changed` has no consumer yet, so a photo change does not reissue the card (scenario 5, M7).
 - The hub simulator keeps its state in memory, like the gateway simulator.
 - The test-first rule: the Phase 2 scenario tests were committed and failed in CI before the services were pushed, but they failed because the services did not exist, not on a functional assertion.
 
