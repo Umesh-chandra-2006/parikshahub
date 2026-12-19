@@ -163,6 +163,12 @@ export async function main(): Promise<void> {
     const t = (await db.execute(sql`select min(sent_at) as first, max(receipt_at) as last from deliveries where notice_id = ${id}`)).rows[0] as any;
     return { notice: n, byChannel: by, reached, unreached: n.recipients - reached, open, smsFallbacksToWhatsapp: fallbacks, lateReceipts: late, firstSentAt: t.first, lastReceiptAt: t.last, config: cfg };
   }
+  app.get('/admin/notices', requireRole('controller', 'reviewer', 'helpdesk'), h(async (req, res) => {
+    const key = z.string().min(1).parse(req.query.key);
+    const [n] = await db.select().from(notices).where(eq(notices.key, key));
+    if (!n) throw new HttpError(404, 'no notice with that key');
+    res.json(await progress(n.id));
+  }));
   app.get('/admin/notices/:id', requireRole('controller', 'reviewer', 'helpdesk'), h(async (req, res) => res.json(await progress(z.string().uuid().parse(req.params.id)))));
 
   // The SMS deliveries that got no receipt (their vendor references), for comparison with the vendor's own record.

@@ -26,18 +26,17 @@ fi
 docker info >/dev/null 2>&1 || { echo "Docker is not running: start Docker Desktop and try again."; exit 1; }
 
 rand() { head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32; }
+KEYS="SESSION_KEY CONTROL_TOKEN GATEWAY_WEBHOOK_KEY QR_SIGNING_KEY HUB_KEY RABBIT_PASS MINIO_PASS PG_SUPERUSER_PASS
+  PG_PASS_APPLICATIONS PG_PASS_PAYMENTS PG_PASS_ALLOCATION PG_PASS_ADMIT_CARDS PG_PASS_SCANNING PG_PASS_SCORING
+  PG_PASS_RESULTS PG_PASS_NOTIFICATIONS VENDOR_KEY_SMS VENDOR_KEY_WHATSAPP DEPT_KEY_D01"
 if [ ! -f "$ENVF" ]; then
   echo "Creating $ENVF with new random secrets"
-  {
-    echo "APP_ENV=demo"
-    echo "DEMO_RESET_ENABLED=true"
-    echo "DEMO_PASSWORD=pariksha-demo-2026"
-    for k in SESSION_KEY CONTROL_TOKEN GATEWAY_WEBHOOK_KEY QR_SIGNING_KEY HUB_KEY RABBIT_PASS MINIO_PASS PG_SUPERUSER_PASS \
-      PG_PASS_APPLICATIONS PG_PASS_PAYMENTS PG_PASS_ALLOCATION PG_PASS_ADMIT_CARDS PG_PASS_SCANNING PG_PASS_SCORING; do
-      echo "$k=$(rand)"
-    done
-  } > "$ENVF"
+  { echo "APP_ENV=demo"; echo "DEMO_RESET_ENABLED=true"; echo "DEMO_PASSWORD=pariksha-demo-2026"; } > "$ENVF"
 fi
+# A secret added in a later version is generated once and appended.
+for k in $KEYS; do
+  grep -q "^$k=" "$ENVF" || echo "$k=$(rand)" >> "$ENVF"
+done
 
 if [ "${1:-}" = "--fresh" ]; then
   echo "Deleting this project's containers and data volumes"

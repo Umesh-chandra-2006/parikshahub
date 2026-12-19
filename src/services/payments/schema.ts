@@ -57,3 +57,31 @@ export const ledger = pgTable(
   },
   (t) => ({ once: unique('ledger_once').on(t.kind, t.applicantId, t.ref) }),
 );
+
+/** The fee for one filing of objections (100 per question), paid through the gateway. status: pending | paid */
+export const objectionFees = pgTable('objection_fees', {
+  groupId: uuid('group_id').primaryKey(),
+  applicantId: uuid('applicant_id').notNull(),
+  amountPaise: integer('amount_paise').notNull(),
+  objectionIds: jsonb('objection_ids').$type<string[]>().notNull(),
+  status: text('status').notNull(),
+  paymentId: text('payment_id'),
+  paidAt: timestamp('paid_at', { withTimezone: true }),
+});
+
+/**
+ * One refund per upheld objection: the primary key refuses a second one, the
+ * gateway is asked with the same refund reference every time, and the ledger
+ * row is unique per objection (invariant 1). status: requested | done
+ */
+export const refunds = pgTable('refunds', {
+  objectionId: uuid('objection_id').primaryKey(),
+  applicantId: uuid('applicant_id').notNull(),
+  groupId: uuid('group_id').notNull(),
+  amountPaise: integer('amount_paise').notNull(),
+  status: text('status').notNull(),
+  attempts: integer('attempts').notNull().default(0),
+  gatewayRefundId: text('gateway_refund_id'),
+  requestedAt: timestamp('requested_at', { withTimezone: true }).notNull(),
+  doneAt: timestamp('done_at', { withTimezone: true }),
+});

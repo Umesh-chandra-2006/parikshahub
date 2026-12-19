@@ -23,8 +23,8 @@ type World = {
 };
 
 /** Seeds k public candidates (with logins) plus scale - k bulk applicants, and publishes the allocation. */
-async function seatedWorld({ seed, scale, reviewer, log }: Ctx, k: number, tag: string): Promise<World> {
-  const people = k > 0 ? await publicCandidates(k, tag) : [];
+export async function seatedWorld({ seed, scale, reviewer, log }: Ctx, k: number, tag: string, parallel = 1): Promise<World> {
+  const people = k > 0 ? await publicCandidates(k, tag, parallel) : [];
   await seedWorld(reviewer, seed, scale - k, log, k);
   await publishAllocation(reviewer, log);
   const seats = await allSeats(reviewer);
@@ -49,12 +49,12 @@ function revise(key: string[], shift: number): string[] {
   return k;
 }
 
-async function publishKeys(keys: Record<number, string[]>, kind: 'provisional' | 'final', reason: string): Promise<void> {
+export async function publishKeys(keys: Record<number, string[]>, kind: 'provisional' | 'final', reason: string): Promise<void> {
   const expert = await login('subject-expert');
   for (const shift of [0, 1, 2]) await ok('POST', `${urls.scoring()}/admin/keys`, { token: expert, body: { shift, kind, items: keys[shift], reason } });
 }
 
-async function currentNormalisation(reviewer: string, what: string, finalOnly = false) {
+export async function currentNormalisation(reviewer: string, what: string, finalOnly = false) {
   return waitFor(what, async () => {
     const s = await ok('GET', `${urls.scoring()}/admin/scoring/status`, { token: reviewer });
     return s.latestNormalisationIsCurrent && (!finalOnly || s.perShift.every((p: any) => p.kind === 'final')) ? s.latestNormalisation : null;

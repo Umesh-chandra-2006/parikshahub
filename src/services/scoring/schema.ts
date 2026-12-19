@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, date, doublePrecision, index, integer, jsonb, pgTable, primaryKey, serial, smallint, text, timestamp, uuid, unique } from 'drizzle-orm/pg-core';
+import { boolean, check, date, doublePrecision, index, integer, jsonb, pgTable, primaryKey, serial, smallint, text, timestamp, uuid, unique } from 'drizzle-orm/pg-core';
 
 /** Answer keys are versioned data. kind: provisional | final. items: 150 strings ("B", "BC", or "#" for dropped). */
 export const keys = pgTable(
@@ -114,3 +114,35 @@ export const publications = pgTable(
   },
   (t) => ({ normOnce: unique('publication_norm_kind_once').on(t.kind, t.normVersion), reasonGiven: check('publication_reason_given', sql`length(${t.reason}) > 0`) }),
 );
+
+/**
+ * Objections to a provisional key: one per candidate, shift and question.
+ * status: awaiting_fee | submitted | upheld | rejected. The fee is 100 per question (payments).
+ */
+export const objections = pgTable(
+  'objections',
+  {
+    id: uuid('id').primaryKey(),
+    groupId: uuid('group_id').notNull(),
+    candidateId: uuid('candidate_id').notNull(),
+    shift: smallint('shift').notNull(),
+    question: smallint('question').notNull(),
+    keyVersion: integer('key_version').notNull(),
+    status: text('status').notNull(),
+    filedAt: timestamp('filed_at', { withTimezone: true }).notNull(),
+    decisionId: integer('decision_id'),
+  },
+  (t) => ({ once: unique('one_objection_per_question').on(t.candidateId, t.shift, t.question), byQuestion: index('objections_question').on(t.shift, t.question, t.status), byGroup: index('objections_group').on(t.groupId) }),
+);
+
+/** A subject expert's decision on one question; each is recorded with its reason. */
+export const objectionDecisions = pgTable('objection_decisions', {
+  id: serial('id').primaryKey(),
+  shift: smallint('shift').notNull(),
+  question: smallint('question').notNull(),
+  upheld: boolean('upheld').notNull(),
+  reason: text('reason').notNull(),
+  decidedBy: text('decided_by').notNull(),
+  decidedAt: timestamp('decided_at', { withTimezone: true }).notNull(),
+  objections: integer('objections').notNull(),
+});

@@ -11,9 +11,11 @@ import { emit } from '../lib/outbox.js';
 import { raiseAlert } from '../lib/alerts.js';
 import { countJobAndMaybeCrash } from '../lib/crash.js';
 import { log } from '../lib/log.js';
-import { gatewayCallbacks, gatewayOrders } from '../services/payments/schema.js';
-import { feeSettledEvent, markOrder, requestRecheck, settleExamFee } from '../services/payments/fees.js';
-import { queryOrder } from '../services/payments/gateway-client.js';
+import { gatewayCallbacks, gatewayOrders, objectionFees } from '../services/payments/schema.js';
+import { feeSettledEvent, markOrder, requestRecheck, settleExamFee, settleObjectionFee } from '../services/payments/fees.js';
+import { queryOrder, refund } from '../services/payments/gateway-client.js';
+import { ledger, refunds } from '../services/payments/schema.js';
+import { inArray } from 'drizzle-orm';
 
 const MAX_RECHECKS = 4;
 const SWEEP_AFTER_MS = 15 * 60_000; // orders silent for 15 platform minutes are rechecked
@@ -39,9 +41,13 @@ export async function main(): Promise<void> {
           return;
         }
         await db.transaction(async (tx) => {
-          const s = await settleExamFee(tx, order.applicantId, 'gateway', g.paymentId!, g.amountPaise!);
+          if (order.purpose.startsWith('objection:')) {
+            await settleObjectionFee(tx, order.purpose.slice('objection:'.length), g.paymentId!, g.amountPaise!);
+          } else {
+            const s = await settleExamFee(tx, order.applicantId, 'gateway', g.paymentId!, g.amountPaise!);
+            if (s) await emit(tx, feeSettledEvent(s));
+          }
           await markOrder(tx, merchantOrderId, 'paid');
-          if (s) await emit(tx, feeSettledEvent(s));
         });
         log.info('payment confirmed by status query', { merchantOrderId });
         return;
@@ -67,6 +73,35 @@ export async function main(): Promise<void> {
         return; // no claim: the sweep looks again later
       }
       throw new Error(`gateway says ${g.status}; recheck later`); // back-off retry
+    },
+  });
+
+  // Refunds for upheld objections. Each is asked of the gateway with the same
+  // reference until it answers; the refund row moves to done once and the ledger
+  // row is unique per objection, so a repeated instruction or a retry refunds nothing more.
+  await consume(bus, {
+    queue: 'payments.refunds',
+    bindings: ['refund.requested'],
+    prefetch: 2,
+    handler: async (e) => {
+      const { objectionIds } = e.payload as { objectionIds: string[] };
+      const todo = await db.select().from(refunds).where(and(inArray(refunds.objectionId, objectionIds), eq(refunds.status, 'requested')));
+      const pay = new Map<string, string>();
+      for (const r of todo) {
+        if (!pay.has(r.groupId)) {
+          const [f] = await db.select().from(objectionFees).where(eq(objectionFees.groupId, r.groupId));
+          if (!f?.paymentId) throw new Error(`objection fee ${r.groupId} has no payment yet`);
+          pay.set(r.groupId, f.paymentId);
+        }
+        await db.update(refunds).set({ attempts: sql`${refunds.attempts} + 1` }).where(eq(refunds.objectionId, r.objectionId));
+        const g = await refund({ refundId: `RF-${r.objectionId}`, paymentId: pay.get(r.groupId)!, amountPaise: r.amountPaise, reason: `objection:${r.objectionId}` }); // throws: retried with back-off
+        await db.transaction(async (tx) => {
+          const [u] = await tx.update(refunds).set({ status: 'done', gatewayRefundId: g.refundId, doneAt: clock.now() }).where(and(eq(refunds.objectionId, r.objectionId), eq(refunds.status, 'requested'))).returning();
+          if (!u) return;
+          await tx.insert(ledger).values({ applicantId: r.applicantId, kind: 'objection_refund', ref: r.objectionId, amountPaise: -r.amountPaise, externalRef: g.refundId, createdAt: clock.now() }).onConflictDoNothing();
+          await emit(tx, makeEvent('objection.refunded', 1, r.objectionId, 1, { objectionId: r.objectionId, applicantId: r.applicantId, amountPaise: r.amountPaise }));
+        });
+      }
     },
   });
 

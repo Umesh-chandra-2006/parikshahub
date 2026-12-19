@@ -4,7 +4,7 @@ import type { Tx } from '../../lib/db.js';
 import { clock } from '../../lib/clock.js';
 import { makeEvent, type Envelope } from '../../lib/envelope.js';
 import { emit } from '../../lib/outbox.js';
-import { fees, gatewayOrders, ledger } from './schema.js';
+import { fees, gatewayOrders, ledger, objectionFees } from './schema.js';
 
 export const EXAM_FEE_PAISE = 50_000; // ₹500
 
@@ -70,4 +70,18 @@ export async function markOrder(tx: Tx, merchantOrderId: string, status: string)
 
 export async function requestRecheck(tx: Tx, merchantOrderId: string, reason: string): Promise<void> {
   await emit(tx, makeEvent('payment.recheck.requested', 1, merchantOrderId, 0, { merchantOrderId, reason }));
+}
+
+/** Settles an objection fee exactly once (same guards as the exam fee) and announces it. */
+export async function settleObjectionFee(tx: Tx, groupId: string, paymentId: string, amountPaise: number): Promise<boolean> {
+  const now = clock.now();
+  const [u] = await tx
+    .update(objectionFees)
+    .set({ status: 'paid', paymentId, paidAt: now })
+    .where(and(eq(objectionFees.groupId, groupId), eq(objectionFees.status, 'pending')))
+    .returning();
+  if (!u) return false;
+  await tx.insert(ledger).values({ applicantId: u.applicantId, kind: 'objection_fee', ref: groupId, amountPaise, externalRef: paymentId, createdAt: now }).onConflictDoNothing();
+  await emit(tx, makeEvent('objection.fee.settled', 1, groupId, 1, { groupId, applicantId: u.applicantId, amountPaise }));
+  return true;
 }

@@ -20,7 +20,10 @@ import { emit } from '../../lib/outbox.js';
 import { addAdminRoutes, addFaultRoutes } from '../../lib/admin.js';
 import { currentTrace } from '../../lib/trace.js';
 import { QUESTIONS } from '../../lib/omr.js';
-import { keys, marks, normalisations, publications, scores, sheets } from './schema.js';
+import { keys, marks, normalisations, objectionDecisions, objections, publications, scores, sheets } from './schema.js';
+import { consume } from '../../lib/bus.js';
+import { firstTime } from '../../lib/outbox.js';
+import { newId } from '../../lib/trace.js';
 import { DROPPED, explainChange } from './rules.js';
 import { currentInputs, meritHashSql } from './normalise.js';
 
@@ -29,7 +32,7 @@ const SHIFT_LOCK = 7400;
 const LATEST = sql.raw(`latest as (select distinct on (shift) shift, version, kind from keys order by shift, version desc)`);
 
 export async function main(): Promise<void> {
-  const { db, pool, redis } = await boot({ service: 'scoring', relay: true });
+  const { db, pool, redis, bus } = await boot({ service: 'scoring', relay: true });
   const app = makeApp();
   const one = async <T = any>(s: ReturnType<typeof sql>) => (await db.execute(s)).rows[0] as T;
 
@@ -265,6 +268,105 @@ export async function main(): Promise<void> {
         invariant6: { applicable: pubs.length > 0, ok: zero(inv6, ['publications']), checks: inv6 },
         invariant7: { applicable: pubs.length > 0, ok: zero(inv7), checks: inv7 },
       });
+    }),
+  );
+
+  // ---------------------------------------------------------------- objections
+  // A candidate objects to questions of their shift's provisional key, 100 per question,
+  // until the final key of that shift is published. The fee is paid in payments.
+  const FEE_PER_QUESTION_PAISE = 10_000;
+  app.post(
+    '/objections',
+    requireRole('candidate'),
+    h(async (req, res) => {
+      const me = req.principal!.candidateId!;
+      const { questions } = z.object({ questions: z.array(z.number().int().min(1).max(QUESTIONS)).min(1).max(20) }).parse(req.body);
+      const qs = [...new Set(questions)].sort((a, b) => a - b);
+      const [sheet] = await db.select().from(sheets).where(eq(sheets.candidateId, me));
+      if (!sheet) throw new HttpError(409, 'no answer sheet of yours has been received yet');
+      const [latest] = await db.select().from(keys).where(eq(keys.shift, sheet.shift)).orderBy(desc(keys.version)).limit(1);
+      if (!latest || latest.kind !== 'provisional') throw new HttpError(409, 'objections are open only while the provisional key is the latest key');
+      const groupId = newId();
+      const rows = qs.map((q) => ({ id: newId(), groupId, candidateId: me, shift: sheet.shift, question: q, keyVersion: latest.version, status: 'awaiting_fee', filedAt: clock.now() }));
+      await db.transaction(async (tx) => {
+        const ins = await tx.insert(objections).values(rows).onConflictDoNothing().returning({ id: objections.id });
+        if (ins.length !== rows.length) throw new HttpError(409, 'you have already objected to one of these questions');
+        await emit(tx, makeEvent('objections.filed', 1, groupId, 1, { groupId, candidateId: me, shift: sheet.shift, objectionIds: rows.map((r) => r.id), questions: qs, amountPaise: qs.length * FEE_PER_QUESTION_PAISE }));
+      });
+      res.status(201).json({ groupId, questions: qs, amountPaise: qs.length * FEE_PER_QUESTION_PAISE, status: 'awaiting_fee' });
+    }),
+  );
+
+  app.get(
+    '/objections/me',
+    requireRole('candidate'),
+    h(async (req, res) => res.json({ objections: await db.select({ id: objections.id, groupId: objections.groupId, shift: objections.shift, question: objections.question, status: objections.status }).from(objections).where(eq(objections.candidateId, req.principal!.candidateId!)).orderBy(asc(objections.question)) })),
+  );
+
+  // A paid fee makes the group's objections count.
+  await consume(bus, {
+    queue: 'scoring.objections',
+    bindings: ['objection.fee.settled'],
+    prefetch: 8,
+    handler: async (e) => {
+      const { groupId } = e.payload as { groupId: string };
+      await db.transaction(async (tx) => {
+        if (!(await firstTime(tx, 'scoring.objections', e.eventId))) return;
+        await tx.update(objections).set({ status: 'submitted' }).where(and(eq(objections.groupId, groupId), eq(objections.status, 'awaiting_fee')));
+      });
+    },
+  });
+
+  type Upheld = { objectionId: string; candidateId: string; groupId: string };
+  async function emitUpheld(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], decisionId: number, shift: number, question: number, list: Upheld[]) {
+    for (let i = 0; i < list.length; i += 1000) {
+      await emit(tx, makeEvent('objections.upheld', 1, `decision-${decisionId}`, 1, { decisionId, shift, question, objections: list.slice(i, i + 1000) }));
+    }
+  }
+
+  // The subject expert decides a question. Only submitted objections move, so repeating a decision changes nothing.
+  app.post(
+    '/admin/objections/decisions',
+    requireRole('subject_expert', 'reviewer'),
+    h(async (req, res) => {
+      const d = z.object({ shift: z.number().int().min(0).max(2), question: z.number().int().min(1).max(QUESTIONS), upheld: z.boolean(), reason: z.string().min(3).max(500) }).parse(req.body);
+      const out = await db.transaction(async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(7500, ${d.shift * 1000 + d.question})`);
+        const [row] = await tx.insert(objectionDecisions).values({ ...d, decidedBy: req.principal!.sub, decidedAt: clock.now(), objections: 0 }).returning({ id: objectionDecisions.id });
+        const moved = await tx
+          .update(objections)
+          .set({ status: d.upheld ? 'upheld' : 'rejected', decisionId: row.id })
+          .where(and(eq(objections.shift, d.shift), eq(objections.question, d.question), eq(objections.status, 'submitted')))
+          .returning({ objectionId: objections.id, candidateId: objections.candidateId, groupId: objections.groupId });
+        await tx.update(objectionDecisions).set({ objections: moved.length }).where(eq(objectionDecisions.id, row.id));
+        if (d.upheld) await emitUpheld(tx, row.id, d.shift, d.question, moved);
+        return { decisionId: row.id, objectionsDecided: moved.length };
+      });
+      res.status(201).json(out);
+    }),
+  );
+
+  // Sends a decision's refund instruction again, as new events (an operator's retry). Payments must refund only once.
+  app.post(
+    '/admin/objections/decisions/:id/resend',
+    requireRole('reviewer'),
+    h(async (req, res) => {
+      const id = z.coerce.number().int().parse(req.params.id);
+      const [d] = await db.select().from(objectionDecisions).where(eq(objectionDecisions.id, id));
+      if (!d?.upheld) throw new HttpError(404, 'no upheld decision with that number');
+      const list = await db.select({ objectionId: objections.id, candidateId: objections.candidateId, groupId: objections.groupId }).from(objections).where(eq(objections.decisionId, id));
+      await db.transaction((tx) => emitUpheld(tx, id, d.shift, d.question, list));
+      res.json({ resent: list.length });
+    }),
+  );
+
+  app.get(
+    '/admin/objections/stats',
+    requireRole('subject_expert', 'reviewer', 'controller'),
+    h(async (_req, res) => {
+      const by = (await db.execute(sql`select status, count(*)::int as n from objections group by status`)).rows as { status: string; n: number }[];
+      const perQuestion = (await db.execute(sql`select shift, question, status, count(*)::int as n from objections group by 1, 2, 3 order by 1, 2, 3`)).rows;
+      res.json({ byStatus: Object.fromEntries(by.map((r) => [r.status, r.n])), perQuestion, decisions: await db.select().from(objectionDecisions).orderBy(asc(objectionDecisions.id)) });
     }),
   );
 

@@ -120,3 +120,21 @@ export const assignments = pgTable(
     seatPositive: check('seat_positive', sql`${t.seatNo} >= 1`),
   }),
 );
+
+/** One row per candidate moved off a cancelled centre: who, from where, to where, why. */
+export const moves = pgTable(
+  'moves',
+  {
+    moveId: uuid('move_id').notNull(),
+    runId: uuid('run_id').notNull(),
+    candidateId: uuid('candidate_id').notNull(),
+    fromCentreId: integer('from_centre_id').notNull(),
+    toCentreId: integer('to_centre_id').notNull(),
+    shift: smallint('shift').notNull(),
+    fromSeat: integer('from_seat').notNull(),
+    toSeat: integer('to_seat').notNull(),
+    reason: text('reason').notNull(),
+    movedAt: timestamp('moved_at', { withTimezone: true }).notNull(),
+  },
+  (t) => ({ pk: primaryKey({ columns: [t.moveId, t.candidateId] }) }),
+);

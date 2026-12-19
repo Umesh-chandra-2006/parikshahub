@@ -32,6 +32,7 @@ type Faults = {
   distinctCallbackIds: boolean; // false: repeats share one callback ID (a true duplicate)
   statusDown: boolean; // status query returns 503
   hangMs: number; // how long a "timeout" reply is held
+  refundTimeoutFirstAttempt: boolean; // first refund call per reference: refunded, reply comes too late
 };
 const DEFAULT_FAULTS: Faults = {
   createTimeoutFirstAttempt: false,
@@ -40,6 +41,7 @@ const DEFAULT_FAULTS: Faults = {
   distinctCallbackIds: false,
   statusDown: false,
   hangMs: 5000,
+  refundTimeoutFirstAttempt: false,
 };
 
 export async function main(): Promise<void> {
@@ -114,6 +116,27 @@ export async function main(): Promise<void> {
     res.json({ status: 'paid', paymentId: o.paymentId });
   });
 
+  // Refunds. The refund reference is the idempotency key: asking again returns the
+  // same refund and moves no money. Money moved per objection is counted separately,
+  // so two different references for one objection would show as a double refund.
+  type Refund = { refundId: string; paymentId: string; amountPaise: number; reason: string; calls: number };
+  let refunds = new Map<string, Refund>();
+  app.post('/refunds', async (req, res) => {
+    const { refundId, paymentId, amountPaise, reason } = req.body as Refund;
+    const paid = charges.find((c) => c.paymentId === paymentId);
+    if (!paid) return void res.status(404).json({ error: 'unknown payment' });
+    let r = refunds.get(refundId);
+    if (!r) {
+      const already = [...refunds.values()].filter((x) => x.paymentId === paymentId).reduce((t, x) => t + x.amountPaise, 0);
+      if (already + amountPaise > paid.amountPaise) return void res.status(409).json({ error: 'refunds would exceed the payment' });
+      r = { refundId, paymentId, amountPaise, reason, calls: 0 };
+      refunds.set(refundId, r);
+    }
+    r.calls++;
+    if (faults.refundTimeoutFirstAttempt && r.calls === 1) await sleep(faults.hangMs);
+    res.json({ refundId, status: 'refunded', amountPaise: r.amountPaise });
+  });
+
   // Delivers due callbacks; keeps retrying any that fail, like a real gateway.
   let busy = false;
   setInterval(() => {
@@ -154,12 +177,22 @@ export async function main(): Promise<void> {
     const ref = req.query.customerRef as string | undefined;
     const list = ref ? charges.filter((c) => c.customerRef === ref) : charges;
     const perCustomer = new Map<string, number>();
-    for (const c of charges) perCustomer.set(c.customerRef, (perCustomer.get(c.customerRef) ?? 0) + 1);
+    // The exam fee: one per applicant. Objection fees are separate orders of their own.
+    for (const c of charges) if (c.merchantOrderId.startsWith('FEE-')) perCustomer.set(c.customerRef, (perCustomer.get(c.customerRef) ?? 0) + 1);
+    const perOrder = new Map<string, number>();
+    for (const c of charges) perOrder.set(c.merchantOrderId, (perOrder.get(c.merchantOrderId) ?? 0) + 1);
+    const perReason = new Map<string, number>();
+    for (const r of refunds.values()) perReason.set(r.reason, (perReason.get(r.reason) ?? 0) + 1);
     res.json({
       faults,
       orders: byMerchantId.size,
       charges: list,
       customersChargedTwice: [...perCustomer.values()].filter((n) => n > 1).length,
+      ordersChargedTwice: [...perOrder.values()].filter((n) => n > 1).length,
+      refunds: refunds.size,
+      refundedPaise: [...refunds.values()].reduce((t, r) => t + r.amountPaise, 0),
+      refundCalls: [...refunds.values()].reduce((t, r) => t + r.calls, 0),
+      objectionsRefundedTwice: [...perReason.values()].filter((n) => n > 1).length,
       pendingCallbacks: pending.length,
       deliveredCallbacks: delivered,
     });
@@ -169,6 +202,7 @@ export async function main(): Promise<void> {
     byGatewayId.clear();
     byMerchantId.clear();
     charges = [];
+    refunds = new Map();
     pending = [];
     delivered = 0;
     res.json({ ok: true });

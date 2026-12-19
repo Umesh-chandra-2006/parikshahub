@@ -11,7 +11,8 @@ import { makeEvent } from '../../lib/envelope.js';
 import { emit, firstTime } from '../../lib/outbox.js';
 import { addAdminRoutes } from '../../lib/admin.js';
 import { newId } from '../../lib/trace.js';
-import { candidates, centres, districts, runs } from './schema.js';
+import { candidates, centres, districts, moves, runs } from './schema.js';
+import { cancelCentre } from './cancel.js';
 
 type AppPayload = {
   candidateId: string;
@@ -164,6 +165,38 @@ export async function main(): Promise<void> {
     }),
   );
 
+  // A centre cancels after the allocation is published: only its candidates move (same shift, spare seats).
+  app.post(
+    '/admin/centres/:id/cancel',
+    requireRole('controller', 'reviewer'),
+    h(async (req, res) => {
+      const centreId = z.coerce.number().int().parse(req.params.id);
+      const { reason } = z.object({ reason: z.string().min(3).max(200) }).parse(req.body);
+      const out = await db.transaction(async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(7600)`);
+        const [pub] = await tx.select().from(runs).where(eq(runs.status, 'published'));
+        if (!pub) throw new HttpError(409, 'no published allocation');
+        const [c] = await tx.select().from(centres).where(eq(centres.id, centreId));
+        if (!c) throw new HttpError(404, 'no such centre');
+        if (c.status === 'cancelled') {
+          // Asking again changes nothing: the earlier move is the answer.
+          const r = (await tx.execute(sql`select move_id, count(*)::int as n from moves where from_centre_id = ${centreId} group by 1`)).rows[0] as any;
+          return { moveId: r?.move_id ?? null, moved: r?.n ?? 0, alreadyCancelled: true };
+        }
+        const r = await cancelCentre(tx, pub.id, centreId, reason);
+        if (r.unplaceable.length) throw new HttpError(409, `not enough spare seats for ${r.unplaceable.length} candidates (for example ${r.unplaceable.slice(0, 5).join(', ')}): nothing was moved; a person must decide`);
+        return { moveId: r.moveId, moved: r.moved, alreadyCancelled: false };
+      });
+      res.json(out);
+    }),
+  );
+
+  app.get(
+    '/admin/moves',
+    requireRole('controller', 'reviewer'),
+    h(async (_req, res) => res.json({ moves: await db.select().from(moves).orderBy(moves.movedAt).limit(10_000) })),
+  );
+
   app.get(
     '/admin/stats',
     requireRole('controller', 'reviewer'),
@@ -210,6 +243,8 @@ export async function main(): Promise<void> {
         scribeAtCentreWithoutScribe: await q(sql`select count(*)::int as n from assignments a
           join candidates c on c.candidate_id = a.candidate_id join centres ce on ce.id = a.centre_id
           where a.run_id = ${run} and c.needs_scribe and not ce.scribe`),
+        seatsAtCancelledCentre: await q(sql`select count(*)::int as n from assignments a join centres ce on ce.id = a.centre_id
+          where a.run_id = ${run} and ce.status = 'cancelled'`),
         eligibleSinceRun: await q(sql`select count(*)::int as n from candidates c where c.has_application and c.fee_settled
           and not exists (select 1 from assignments a where a.run_id = ${run} and a.candidate_id = c.candidate_id)`),
       };
@@ -226,6 +261,7 @@ export async function main(): Promise<void> {
         inv3.candidatesWithTwoSeats === 0 &&
         inv3.accessibleNotOnGroundFloor === 0 &&
         inv3.scribeAtCentreWithoutScribe === 0 &&
+        inv3.seatsAtCancelledCentre === 0 &&
         (verify ? verify.matches === true : true);
       res.json({
         applicable: true,

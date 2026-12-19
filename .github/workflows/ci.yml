@@ -30,7 +30,7 @@ jobs:
 
   scenarios:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       APP_ENV: ci
     steps:
@@ -79,6 +79,15 @@ jobs:
       - name: Scenario 13 (result-day SMS with 2% silent loss, WhatsApp fallback)
         if: always() && steps.up.outcome == 'success'
         run: bash scripts/ci-step.sh scenario-13 docker compose run --rm runner scenario 13 --seed 42 --scale ${{ github.event.inputs.scale13 || '20000' }}
+      - name: Scenario 9 (12,000 objections, refunds exactly once)
+        if: always() && steps.up.outcome == 'success'
+        run: bash scripts/ci-step.sh scenario-9 docker compose run --rm runner scenario 9 --seed 42
+      - name: Scenario 3 (a centre with 900 candidates cancels)
+        if: always() && steps.up.outcome == 'success'
+        run: bash scripts/ci-step.sh scenario-3 docker compose run --rm runner scenario 3 --seed 42
+      - name: Scenario 5 (photo change during the bulk card run)
+        if: always() && steps.up.outcome == 'success'
+        run: bash scripts/ci-step.sh scenario-5 docker compose run --rm runner scenario 5 --seed 42
       - name: Memory used by each container
         if: always()
         run: |

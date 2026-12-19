@@ -13,9 +13,11 @@ import { emit, firstTime } from '../../lib/outbox.js';
 import { addAdminRoutes } from '../../lib/admin.js';
 import { hmacHex, safeEqualHex } from '../../lib/auth.js';
 import { log } from '../../lib/log.js';
-import { fees, gatewayCallbacks, gatewayOrders, ledger } from './schema.js';
+import { fees, gatewayCallbacks, gatewayOrders, ledger, objectionFees, refunds } from './schema.js';
 import { ensureFee, feeSettledEvent, requestRecheck, settleExamFee, type Settled } from './fees.js';
 import { createOrder } from './gateway-client.js';
+
+const OBJECTION_FEE_PAISE = 10_000; // 100 per question
 
 type Candidate = { candidateId: string; applicationNo: string; feeWaiver: boolean };
 
@@ -50,7 +52,74 @@ export async function main(): Promise<void> {
     },
   });
 
+  // Objections: a fee to collect when filed; one refund per objection when upheld.
+  await consume(bus, {
+    queue: 'payments.objections',
+    bindings: ['objections.filed', 'objections.upheld'],
+    prefetch: 4,
+    handler: async (e) => {
+      const p = e.payload as any;
+      await db.transaction(async (tx) => {
+        if (!(await firstTime(tx, 'payments.objections', e.eventId))) return;
+        if (e.type === 'objections.filed') {
+          await tx.insert(objectionFees).values({ groupId: p.groupId, applicantId: p.candidateId, amountPaise: p.amountPaise, objectionIds: p.objectionIds, status: 'pending' }).onConflictDoNothing();
+          return;
+        }
+        // Upheld: 100 back per objection. A refund row per objection, created once however often this arrives.
+        const list = p.objections as { objectionId: string; candidateId: string; groupId: string }[];
+        if (list.length === 0) return;
+        const fresh = await tx
+          .insert(refunds)
+          .values(list.map((o) => ({ objectionId: o.objectionId, applicantId: o.candidateId, groupId: o.groupId, amountPaise: OBJECTION_FEE_PAISE, status: 'requested', requestedAt: clock.now() })))
+          .onConflictDoNothing()
+          .returning({ id: refunds.objectionId });
+        // Also ask again for refunds not yet done (an operator's resend is a retry, never a second refund).
+        const pending = await tx.select({ id: refunds.objectionId }).from(refunds).where(and(sql`${refunds.objectionId} = any(${`{${list.map((o) => o.objectionId).join(',')}}`}::uuid[])`, eq(refunds.status, 'requested')));
+        const ids = [...new Set([...fresh, ...pending].map((r) => r.id))];
+        for (let i = 0; i < ids.length; i += 100) await emit(tx, makeEvent('refund.requested', 1, e.aggregateId, 1, { objectionIds: ids.slice(i, i + 100) }));
+      });
+    },
+  });
+
   const app = makeApp();
+
+  app.get(
+    '/fees/objections/me',
+    requireRole('candidate'),
+    h(async (req, res) => {
+      const me = req.principal!.candidateId!;
+      res.json({
+        fees: await db.select({ groupId: objectionFees.groupId, amountPaise: objectionFees.amountPaise, status: objectionFees.status }).from(objectionFees).where(eq(objectionFees.applicantId, me)),
+        refunds: await db.select({ objectionId: refunds.objectionId, amountPaise: refunds.amountPaise, status: refunds.status }).from(refunds).where(eq(refunds.applicantId, me)),
+      });
+    }),
+  );
+
+  // Pay the fee for one filing of objections: one gateway order, reused on every retry.
+  app.post(
+    '/fees/objections/:groupId/pay',
+    requireRole('candidate'),
+    h(async (req, res) => {
+      const groupId = z.string().uuid().parse(req.params.groupId);
+      const [f] = await db.select().from(objectionFees).where(eq(objectionFees.groupId, groupId));
+      if (!f) throw new HttpError(409, 'the objection is still being registered, try again shortly');
+      if (f.applicantId !== req.principal!.candidateId) throw new HttpError(403, 'not your objection');
+      if (f.status !== 'pending') return res.json({ status: f.status });
+      const merchantOrderId = `OBJ-${groupId}`;
+      await db.insert(gatewayOrders).values({ merchantOrderId, applicantId: f.applicantId, purpose: `objection:${groupId}`, amountPaise: f.amountPaise, status: 'created', createdAt: clock.now() }).onConflictDoNothing();
+      const [order] = await db.select().from(gatewayOrders).where(eq(gatewayOrders.merchantOrderId, merchantOrderId));
+      if (order.status === 'paid') return res.json({ status: 'paid' });
+      try {
+        const g = await createOrder({ merchantOrderId, customerRef: f.applicantId, amountPaise: order.amountPaise });
+        await db.update(gatewayOrders).set({ gatewayOrderId: g.gatewayOrderId }).where(eq(gatewayOrders.merchantOrderId, merchantOrderId));
+        res.json({ status: 'awaiting_payment', merchantOrderId, gatewayOrderId: g.gatewayOrderId, checkoutUrl: `${gatewayPublicUrl}/checkout/${g.gatewayOrderId}` });
+      } catch (e) {
+        log.warn('gateway create order failed', { merchantOrderId, err: String(e) });
+        await db.transaction((tx) => requestRecheck(tx, merchantOrderId, 'create-timeout'));
+        res.status(202).json({ status: 'pending_confirmation', merchantOrderId });
+      }
+    }),
+  );
 
   app.get(
     '/fees/me',
@@ -205,8 +274,31 @@ export async function main(): Promise<void> {
         feeSettledAnnouncedTwice: await q(sql`select count(*)::int as n from (
           select envelope->>'aggregateId' from outbox where type = 'fee.settled'
           group by envelope->>'aggregateId' having count(*) > 1) x`),
+        objectionFeePaidWithoutLedger: await q(sql`select count(*)::int as n from objection_fees f where f.status = 'paid'
+          and not exists (select 1 from ledger l where l.kind = 'objection_fee' and l.ref = f.group_id::text)`),
+        refundDoneWithoutLedger: await q(sql`select count(*)::int as n from refunds r where r.status = 'done'
+          and not exists (select 1 from ledger l where l.kind = 'objection_refund' and l.ref = r.objection_id::text)`),
+        refundLedgerWithoutRefund: await q(sql`select count(*)::int as n from ledger l where l.kind = 'objection_refund'
+          and not exists (select 1 from refunds r where r.objection_id::text = l.ref and r.status = 'done')`),
       };
       res.json({ invariant: 1, ok: Object.values(checks).every((n) => n === 0), checks });
+    }),
+  );
+
+  app.get(
+    '/admin/objections/stats',
+    requireRole('finance', 'reviewer'),
+    h(async (_req, res) => {
+      const r = await db.execute(sql`select
+        (select count(*)::int from objection_fees) as filings,
+        (select count(*)::int from objection_fees where status = 'paid') as "filingsPaid",
+        (select coalesce(sum(amount_paise), 0)::int from objection_fees where status = 'paid') as "feesPaise",
+        (select count(*)::int from refunds) as refunds,
+        (select count(*)::int from refunds where status = 'done') as "refundsDone",
+        (select coalesce(sum(attempts), 0)::int from refunds) as "refundAttempts",
+        (select count(*)::int from ledger where kind = 'objection_refund') as "refundLedgerEntries",
+        (select coalesce(-sum(amount_paise), 0)::int from ledger where kind = 'objection_refund') as "refundedPaise"`);
+      res.json(r.rows[0]);
     }),
   );
 

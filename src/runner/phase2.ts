@@ -18,15 +18,22 @@ export type Person = { candidateId: string; applicationNo: string; token: string
 export type Seat = { candidateId: string; applicationNo: string; centreId: number; shift: number; seatNo: number };
 
 /** Candidates who apply through the public form (with passwords), fee waived so they are eligible at once. */
-export async function publicCandidates(k: number, tag: string): Promise<Person[]> {
-  const out: Person[] = [];
-  for (let i = 0; i < k; i++) {
-    const dob = `1998-0${(i % 9) + 1}-1${i % 9}`;
-    const a = await ok('POST', `${urls.applications()}/applications`, {
-      body: { name: `${tag} ${i + 1}`, dob, phone: `97${String(1000000 + i).padStart(8, '0')}`, prefs: [1, 2, 3], feeWaiver: true, password: `${tag}-password-${i}` },
-    });
-    out.push({ candidateId: a.candidateId, applicationNo: a.applicationNo, token: a.token, dob });
-  }
+export async function publicCandidates(k: number, tag: string, parallel = 1): Promise<Person[]> {
+  const out: Person[] = new Array(k);
+  let next = 0;
+  // Several at a time keep the same order of application numbers only when parallel = 1.
+  await Promise.all(
+    Array.from({ length: Math.min(parallel, k) }, async () => {
+      while (next < k) {
+        const i = next++;
+        const dob = `1998-0${(i % 9) + 1}-1${i % 9}`;
+        const a = await ok('POST', `${urls.applications()}/applications`, {
+          body: { name: `${tag} ${i + 1}`, dob, phone: `97${String(1000000 + i).padStart(8, '0')}`, prefs: [1, 2, 3], feeWaiver: true, password: `${tag}-password-${i}` },
+        });
+        out[i] = { candidateId: a.candidateId, applicationNo: a.applicationNo, token: a.token, dob };
+      }
+    }),
+  );
   return out;
 }
 

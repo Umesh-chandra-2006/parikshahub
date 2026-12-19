@@ -132,6 +132,28 @@ export async function main(): Promise<void> {
     },
   });
 
+  // A photo change reissues only that candidate's card, in the urgent queue, so it
+  // is ready ahead of the bulk run. A card already printed with this photo (or a
+  // newer one), or an urgent card not yet rendered, is left alone (it renders the latest photo).
+  await consume(bus, {
+    queue: 'admit-cards.photos',
+    bindings: ['candidate.photo.changed'],
+    prefetch: 4,
+    handler: async (e) => {
+      const p = e.payload as { candidateId: string; photoVersion: number };
+      await db.transaction(async (tx) => {
+        if (!(await firstTime(tx, 'admit-cards.photos', e.eventId))) return;
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${p.candidateId}))`);
+        const [card] = await tx.select().from(cards).where(and(eq(cards.candidateId, p.candidateId), inArray(cards.status, ['pending', 'generated'])));
+        if (!card) return; // no card yet: the first card will print the latest photo
+        if (card.status === 'generated' && (card.photoVersion ?? 0) >= p.photoVersion) return;
+        if (card.status === 'pending' && card.priority === 'urgent') return;
+        await supersede(tx, [p.candidateId], 'photo changed');
+        await createCards(tx, qrKey, [p.candidateId], 'urgent', 'photo changed');
+      });
+    },
+  });
+
   // A release creates a pending card for every seat holder without one, 1,000
   // per transaction. If this process dies halfway, the message is redelivered
   // and the loop continues where it stopped: it only picks candidates with no current card.

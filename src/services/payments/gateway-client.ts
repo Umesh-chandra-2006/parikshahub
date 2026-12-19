@@ -38,3 +38,15 @@ export async function queryOrder(merchantOrderId: string): Promise<GatewayStatus
   if (!r.ok) throw new Error(`gateway status query: HTTP ${r.status}`);
   return (await r.json()) as GatewayStatus;
 }
+
+/** A refund, asked with our refund reference as the idempotency key: safe to repeat. */
+export async function refund(r: { refundId: string; paymentId: string; amountPaise: number; reason: string }): Promise<{ refundId: string }> {
+  const res = await fetch(`${base()}/refunds`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-trace-id': currentTrace().traceId },
+    body: JSON.stringify(r),
+    signal: AbortSignal.timeout(timeoutMs()),
+  });
+  if (!res.ok) throw new Error(`gateway refund: HTTP ${res.status}`);
+  return (await res.json()) as { refundId: string };
+}
