@@ -48,7 +48,8 @@ and uses only its DB and bucket), `src/simulators` fakes of external systems (ga
 independent marking rules) and invariant checks, `src/web/server.ts` + `web/` the React front end,
 `drizzle/<svc>` generated migrations, `tests/unit` vitest.
 
-Local Docker on the owner's machine is unreliable (the engine dies during image pulls). GitHub Actions
+Local Docker on the owner's machine works but is 10 to 100 times slower than CI (3.5 GB VM, slow disk):
+run small scales there, as detached named containers, and full scales in CI. GitHub Actions
 is the grader of record: `.github/workflows/ci.yml` runs two parallel jobs from a clean clone (quick
 scenarios 1, 4, 7, 10 plus demo data and a web check; and scenario 2 at 9 lakh) and publishes each
 step's PASS/FAIL summary as a public annotation, readable without logging in through

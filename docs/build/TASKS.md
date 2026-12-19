@@ -25,7 +25,7 @@ Status: `todo`, `doing`, `done`, `blocked`. "done" means proven by a passing tes
 - done: solution document for Minimum (requirements, decisions 16 to 27, DR-9 to DR-16, diagram)
 - done: deployment script `scripts/deploy-local.sh`, proven by CI job `deploy-check` through its public tunnel URL (b0b91fa); not yet run on the owner's machine
 - done: tag `v1-minimum` on b0b91fa (CI run 50465602511: 1, 2, 4, 7, 10 all PASS)
-- done: local run on the owner's machine: unit, 1, 4 (2,000), 7 (400) PASS; 10 see PROGRESS
+- done: local run on the owner's machine: unit, 1, 2 (10,000), 4 (2,000), 7 (400), 10 (300) all PASS
 - todo: measure scenario 4 at a larger scale (workflow_dispatch input scale4)
 - todo: measure peak memory during scenario 2
 

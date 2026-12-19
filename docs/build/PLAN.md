@@ -168,4 +168,5 @@ A plain **control room** page shows queue depths, worker health, invariant statu
 12. **CI runs two jobs in parallel:** the quick scenarios (1, 4, 7, 10, demo data, web check) and the 9-lakh allocation (scenario 2).
 13. **Results are gated in scoring until M6.** `GET /scores/me` shows only publications past their minute; M6 moves lookups to the read model.
 14. **Deployment uses a Cloudflare quick tunnel** (free, no account) from the owner's machine; its URL changes on restart.
-
+15. **Phase 2 closed with tag `v1-minimum` on b0b91fa** (Sat 19 Dec, about 14:30 IST), ahead of the freeze. Phase 3 starts from there.
+16. **Compose builds the shared image once** (applications and runner carry `build:`), after parallel builds broke the owner's Docker host.

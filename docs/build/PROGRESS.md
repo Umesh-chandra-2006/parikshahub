@@ -33,6 +33,8 @@
 | Local: scenario 1 | PASS | 20 | 42 | same | owner's machine | 57 s |
 | Local: scenario 4 | PASS | 2,000 cards, worker killed; 14 cards a second | 42 | same | owner's machine | 172 s |
 | Local: scenario 7 | FAIL at 2,000 (runner's call to the hub simulator exceeded 5 min; uploads under 1 a second); PASS at 400 | 400 | 42 | same | owner's machine | 733 s |
+| Local: scenario 10 | PASS: 79 sheets changed, oracle 79; questions 12, 48, 89, 121 shown | 300 | 42 | 8dafcbc | owner's machine | 508 s |
+| Local: scenario 2 | PASS: identical hashes; admit cards received all 10,000 seats | 10,000 | 42 | 8dafcbc | owner's machine | 64 s |
 | Test-first run | scenarios 4, 7, 10 FAIL as expected | | 42 | c43668d | CI run 50457635036 | the services did not exist yet; the runner timed out waiting for them |
 
 Scenario 2 measured figures (CI runner, `ubuntu-latest`). At 282b37a, with the new seat events: seeding 844 s, publish run 37 s (including writing 900 `seats.allocated` events), verify run 32 s, identical hashes. At 0c9c23c: seeding 1,582 s, publish 29 s, verify 29 s. Seeding time varies between runners.
@@ -72,7 +74,7 @@ Build decisions are recorded in `docs/solution.md` section 2 (items 11 and 13 to
 
 ## Local machine (measured 19 Dec)
 
-Docker Desktop 29.4.3 on the owner's machine (7.4 GB RAM, 3.5 GB for Docker, about 1 GB free while running) runs the whole platform, but 10 to 100 times slower than CI: admit cards at 14 a second (CI 179), sheet uploads under 1 a second (CI about 60). The first Postgres start took about 8 minutes. The earlier "engine dies during image pulls" was compose building the same image 16 times in parallel (fixed in b0b91fa: one build, 60 to 190 s). Full-scale scenarios therefore run in CI; the machine runs them at small scale.
+Docker Desktop 29.4.3 on the owner's machine (7.4 GB RAM, 3.5 GB for Docker, about 1 GB free while running) runs the whole platform, but 10 to 100 times slower than CI: admit cards at 14 a second (CI 179), sheet uploads under 1 a second (CI about 60). The first Postgres start took about 8 minutes. The earlier "engine dies during image pulls" was compose building the same image 16 times in parallel (fixed in b0b91fa: one build, 60 to 190 s). Full-scale scenarios therefore run in CI; the machine runs them at small scale (all five pass locally at those scales). Background shells waiting on long runs were stopped twice by Claude Code for low host memory; run long local scenarios as detached named containers (`docker compose run -d --name x runner ...`, then `docker wait x; docker logs x`).
 
 ## Blocked
 
