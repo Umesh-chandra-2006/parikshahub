@@ -2,7 +2,7 @@
 
 A platform that takes a state recruitment exam from application to final selection: fees, centre allocation, admit cards, answer-sheet scanning, scoring, answer-key objections, result publication and notifications. It is built to keep ten invariants true through retries, crashes, duplicates and reordering.
 
-> **Status: modules M0 to M7 built. Minimum level tagged `v1-minimum`, Strong level tagged `v2-strong` (CI run 50502349210).** Applications, payments, allocation, admit cards, scanning, scoring, a results read model, notifications (SMS, WhatsApp, department webhooks) and answer-key objections with refunds, with their workers and simulators, and a plain web front end. [docs/build/PROGRESS.md](docs/build/PROGRESS.md) records which scenarios pass, with the commit, scale and seed of the run that proved it.
+> **Status: modules M0 to M8 built. Minimum level tagged `v1-minimum`, Strong level tagged `v2-strong` (CI run 50502349210); Outstanding scenarios being proven (see PROGRESS).** Applications, payments, allocation, admit cards, scanning (with attendance and a review queue for people), scoring (with department selections and normalisation corrections), a results read model, notifications (SMS, WhatsApp, department webhooks), answer-key objections with refunds, and an audit service holding a copy of every event, with their workers and simulators, and a plain web front end. [docs/build/PROGRESS.md](docs/build/PROGRESS.md) records which scenarios pass, with the commit, scale and seed of the run that proved it.
 
 ## Quick start
 
@@ -22,7 +22,7 @@ docker compose run --rm runner scenario all
 
 Open http://localhost:8080 for the web front end (candidate, staff and control room screens).
 
-Built scenarios: 1, 2, 3, 4, 5, 7, 9, 10, 11, 12, 13, 16, and 19 (random sequences). Default scales: scenario 1, 20 applicants paying at once; 2, 900,000 applicants; 3, 30,000 candidates (the cancelled centre holds about 900); 4, 20,000 admit cards; 5, 10,000 cards; 7, 2,000 sheets; 9, 12,000 objections; 10, 11 and 12, 3,000 candidates; 13, 20,000 SMS recipients; 16, 2,000 sheets; 19, four random sequences at 600 candidates. Use `--scale` to change them.
+Built scenarios: all 18 from the brief, and 19 (random sequences). Default scales: scenario 1, 20 applicants paying at once; 2, 900,000 applicants; 3, 30,000 candidates (the cancelled centre holds about 900); 4, 20,000 admit cards; 5, 10,000 cards; 6, 20,000 cards generated while 2,000 candidates check and download theirs; 7, 2,000 sheets; 8, 10,000 sheets of which 3,000 go to people; 9, 12,000 objections; 10, 11, 12, 14, 15 and 18, 3,000 candidates; 13, 20,000 SMS recipients; 16, 2,000 sheets; 17, 2,000 sheets; 19, four random sequences at 600 candidates. Use `--scale` to change them.
 
 Each scenario **resets the platform to a clean world**, seeds it from the seed, acts through the public APIs, injects its faults, waits until every queue and outbox is empty, then checks all 10 invariants. An invariant whose module is not built yet prints `N/A`, never `PASS`. The runner exits non-zero on any failure.
 
@@ -41,6 +41,8 @@ COMPOSE_PROFILES=m5 docker compose up -d      # M0 to M5 without the web front e
 COMPOSE_PROFILES=m6 docker compose up -d      # the results service and its projector (with m5 for the producers)
 COMPOSE_PROFILES=m7 docker compose up -d      # notifications, its channel workers and the vendor simulators
 ```
+
+The audit service (M8) runs with every profile, so every module's events are kept. A second scan-worker publishing `sheet.read` v2 (scenario 17) runs with m4 and m5.
 
 In PowerShell: `$env:COMPOSE_PROFILES='m1'; docker compose up -d`.
 
@@ -72,10 +74,10 @@ Peak use during a run has not been measured yet.
 |---|---|---|
 | Controller of examinations | `controller` | value of `DEMO_PASSWORD`: `dev-only-demo` locally, `pariksha-demo-2026` on the live site |
 | Finance | `finance` | same |
-| Scan reviewer | `scan-reviewer` | same |
+| Scan reviewer | `scan-reviewer` (also `scan-reviewer-2`, `scan-reviewer-3`) | same |
 | Subject expert | `subject-expert` | same |
 | Helpdesk | `helpdesk` | same |
-| Department | `department` | same |
+| Department | `department` (department D01; the demo has D01 to D04) | same |
 | Reviewer (clock, resets, faults) | `reviewer` | same |
 | Candidate | their application number | the password they registered with. Demo data: `SSRB260000001` with the demo password |
 
@@ -83,7 +85,7 @@ The demo password is public, so the reviewer role is the only one allowed to mov
 
 ## Ports (local)
 
-web 8080, applications 8081, payments 8082, allocation 8083, admit-cards 8084, scanning 8085, scoring 8086, results 8087, notifications 8088, gateway simulator 8090, hub simulator 8091, SMS simulator 8092, WhatsApp simulator 8093, department simulator 8094, RabbitMQ management 15672, MinIO console 9001.
+web 8080, applications 8081, payments 8082, allocation 8083, admit-cards 8084, scanning 8085, scoring 8086, results 8087, notifications 8088, audit 8089, gateway simulator 8090, hub simulator 8091, SMS simulator 8092, WhatsApp simulator 8093, department simulator 8094, RabbitMQ management 15672, MinIO console 9001.
 
 ## Deployment and live URL
 

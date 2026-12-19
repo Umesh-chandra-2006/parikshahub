@@ -32,7 +32,7 @@ Status: **Minimum level (modules M0 to M5)**. Each section grows with the build.
 4. **Seats are tight.** 9 lakh over 3 shifts is 3 lakh a shift, so 450 centres must average at least 667 seats. *Decision:* demo data has about 5% more seats than needed. At reduced scale it uses fewer centres of realistic size (200 to 1,200 seats), not 450 nearly empty ones.
 5. **"By district preference, then by application time" is ambiguous.** *Decision:* all first preferences in application order, then all second preferences, then third. Accessibility needs are placed first. If all three districts are full, use the nearest district to the first preference and flag the seat. Within a district, the centre and shift with the most free seats wins, with ties to the lower centre ID and then the earlier shift.
 6. **Cancelled centre (M7).** Keep the same shift, use only spare seats, move nobody else. If accessible seats run out, a person decides. The rule is never broken.
-7. **Unreadable sheets (M8).** Scoring continues without them. Normalisation and publication wait, because every sheet changes the shift mean.
+7. **Unreadable sheets: when must scoring wait? (M8, scenario 8)** *Decision:* raw scoring of every machine-read sheet goes on at once. Normalisation and publication wait until every sheet is read, by machine or by a person, because each sheet moves its shift's mean and standard deviation, and so every candidate's normalised mark and rank. Publishing without them and correcting later would change published ranks (invariant 7) for a known, avoidable reason. The review queue is worked by people who claim sheets for 10 minutes of platform time; an abandoned claim returns to the queue.
 8. **Provisional and final results.** Provisional marks are their own publication with their own announced minute.
 9. **Absent candidates and dropped questions.** "Everyone" means everyone with a scored sheet. Absent candidates get no mark and are left out of the mean.
 10. **Tie left after date of birth.** Application number breaks it, so the order is always repeatable.
@@ -53,6 +53,10 @@ Status: **Minimum level (modules M0 to M5)**. Each section grows with the build.
 25. **When is normalisation computed?** *Decision:* automatically, as soon as every sheet scoring knows of has been read and scored against the latest key of its shift. Sheets waiting for a person block it (decision 7). Each computation is a new version with a hash of its exact inputs; the same inputs never create a second version.
 26. **What is "the final key" for a shift that was not revised?** *Decision:* the subject expert publishes a final version for every shift, even one identical to the provisional key ("confirmed unchanged"). A final result is refused until every shift has a final key, which is the check that would have caught last year's "applied to two shifts but not the third".
 27. **Where does scoring get dates of birth for tie-breaks?** *Decision:* from the applications service's internal API, once per candidate, stored in scoring's own `profiles` table. Events never carry dates of birth.
+28. **A sheet for a candidate marked absent (scenario 15).** *Decision (safer option):* the latest attendance record by the centre's sequence number decides, whatever order records arrive in. A sheet whose candidate is absent is flagged, kept with its image, never scored, and someone is alerted; a person can correct the attendance. Scoring does not count a sheet until its candidate's attendance has arrived, so normalisation and publication wait for an offline centre. Rejected: scoring the sheet anyway (an absent candidate would get a rank) and discarding it (a wrong attendance record would lose a real sheet).
+29. **Which departments are told when a selection changes (scenario 14)?** *Decision:* a department is told at the announced minute of every revision that changes its selection, with whom it gained and lost and the reason; a department whose selection did not change is not sent a change (it can read its current list at any time). Departments are filled in a configured order from the merit list. The brief's "around 40 departments" are 4 in the demo; the code takes any number.
+30. **How is a wrong normalisation corrected (scenario 14)?** *Decision:* never by editing marks. A person orders a correction with a reason; it is computed as a new normalisation version naming the one it corrects, then published as a new numbered revision with that reason. The old version and revision stay on record. `GET /admin/normalisations/<v>/verify` recomputes a version from its stored raw marks to find which shift is wrong.
+31. **Logins and the platform clock.** Tokens expire after 8 hours of platform time. A scenario that moves the clock a day (14) logs in again, as a person would.
 
 ## 3. Architecture
 
@@ -133,6 +137,16 @@ Status: **Minimum level (modules M0 to M5)**. Each section grows with the build.
 
 **DR-24 A photo change reissues only that card.** Admit cards consumes `candidate.photo.changed`: a generated card with an older photo is superseded and reissued urgently, ahead of any bulk run; no card yet, or an urgent card still pending, needs nothing (it will print the latest photo).
 
+**DR-25 Audit service: an append-only copy of every event.** One consumer bound to every routing key stores each envelope once (unique event ID); a statement-level trigger refuses UPDATE and DELETE, so even the service cannot rewrite history. It answers trace lookups and serves history to rebuilds and replays. Scenario 18 deletes a merit list and rebuilds it from this history alone (scoring every sheet again from recorded answers and keys), and rebuilds the results read model from it. Rejected: rebuilding from each producer's outbox only (an outbox can be pruned and belongs to the service being rebuilt), and Kafka as the store (DR-1).
+
+**DR-26 Event versions side by side.** One reader per event type turns every known version into the shape consumers use. A consumer that meets a newer version than it knows defers the message without using an attempt, instead of guessing, so old and new builds can run together during a rolling upgrade (scenario 17). New optional fields are added without a new version.
+
+**DR-27 Attendance gates scoring.** Attendance arrives through the hub as numbered records; scanning stores each and announces it. Scoring keeps the highest-numbered record per candidate and shift and counts a sheet only when it says present (decision 28).
+
+**DR-28 Selections are written with the publication.** A final publication fills each department's posts in merit order in its own transaction and emits one `selections.published` per department, with who was added and withdrawn since the previous revision. Notifications turns a change into a signed webhook due at the announced minute, retried with back-off until acknowledged and sent oldest first per department, so a department down for a day receives what it missed, in order, once. The results read model shows each candidate and department the selection as of now; a withdrawn selection shows as withdrawn with its reason (invariant 8).
+
+**DR-29 Reading "settled" exactly.** The runner checks invariants only when the platform is idle. It used RabbitMQ's management statistics, which are sampled and can show zero while messages wait, and it skipped a service that was slow to answer. It now reads ready counts over AMQP, counts messages and timed jobs each consumer holds (busy marks in Redis), and treats a silent service as busy (see PROGRESS for the scenario 9 evidence).
+
 ## 5. Extra dependencies and why
 
 | Dependency | Why |
@@ -171,7 +185,10 @@ Every number here comes from a run of the scenario runner. Nothing is copied fro
 | 13 | **PASS** | 20,000 SMS recipients (not 9 lakh); at most 100 SMS a second; 1.94% dropped silently, all found and reached on WhatsApp; no duplicates; sms-worker killed and restarted | 42 | CI runs 50488720916, 50502349210 |
 | 16 | **PASS** | 2,000 sheets with 1 corrupt image per batch; alert once each; the rest scored | 42 | CI run 50502349210 |
 | 19 (random sequences) | **PASS** | 4 fast-check runs of 4 to 8 steps at 600 candidates; invariants 2 to 4 after every step | 42 | CI run 50502349210 |
-| 6, 8, 14, 15, 17, 18 | not built yet (M8) | | | |
+| 18 | **PASS** | 3,000 candidates; deleted merit list rebuilt from the audit history equals the published hash and the oracle (0 of 3,000 differ); results read model rebuilt from the audit history identical; replay of 43 events changed nothing; the audit store refused UPDATE and DELETE | 42 | CI runs 50518348815 (28b707b), 50519521131 (7c715fd) |
+| 15 | **PASS** | 3,000 candidates (2,990 sheets); 412 sheets of an offline centre held until its attendance came, hours late and out of order; exactly 20 absent candidates' sheets flagged, none scored, 20 alerts; merit equals the oracle over the 2,970 present. Test first: failed at 51f2623 (412 of 412 scored early) | 42 | CI run 50519521131 (7c715fd) |
+| 17 | **PASS** | 2,000 sheets; `sheet.read` v1 (563) and v2 (555) side by side; a consumer pinned to v1 left all 555 v2 sheets waiting, none misread or dead-lettered; after the upgrade scores and merit equal the oracle | 42 | CI run 50519521131 (7c715fd) |
+| 14, 8, 6 | written; CI result to be recorded | 3,000; 10,000 sheets with 3,000 for people; 20,000 cards with 2,000 candidates checking | 42 | |
 
 Not yet measured: scenario 4 at the full 9 lakh cards (a `workflow_dispatch` input), and peak memory during a run.
 
@@ -181,9 +198,9 @@ Not yet measured: scenario 4 at the full 9 lakh cards (a `workflow_dispatch` inp
 - Seats for applicants whose fee settles after the published run are not yet handled. They show as `eligibleSinceRun` in the invariant output. An incremental allocation is planned with the centre-cancellation work (M7).
 - Tokens are HMAC-signed with one shared key that every service verifies, including the short-lived service tokens. A service that leaked the key could mint tokens. Asymmetric signing would fix this; it was deferred to keep the code small.
 - Every service uses the same MinIO login. Buckets are separate per service, and each service opens only its own, but the store does not enforce it. Per-service MinIO users are the fix.
-- Scoring knows only the sheets scanning has announced. It cannot yet tell that a hub never uploaded a sheet for a present candidate; that needs attendance (scenario 15).
+- Scoring knows only the sheets scanning has announced. Since scenario 15 every sheet waits for its candidate's attendance, but a present candidate whose sheet never arrives is not yet reported.
 - The hub simulator keeps its state in memory, like the gateway simulator.
-- The test-first rule: the Phase 2 scenario tests were committed and failed in CI before the services were pushed, but they failed because the services did not exist, not on a functional assertion.
+- The test-first rule: the Phase 2 scenario tests were committed and failed in CI before the services were pushed, but they failed because the services did not exist, not on a functional assertion. In Phase 4 only scenario 15 was run test first (it failed on its assertions); 18, 17, 14, 8 and 6 were written together with their code.
 
 ## 8. Use of AI
 

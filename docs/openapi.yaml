@@ -3,9 +3,9 @@ info:
   title: ParikshaHub
   version: 0.4.0
   description: |
-    Public, staff and admin endpoints for modules M0 to M7. Each service listens on
+    Public, staff and admin endpoints for modules M0 to M8. Each service listens on
     its own port (local defaults: applications 8081, payments 8082, allocation 8083,
-    admit-cards 8084, scanning 8085, scoring 8086, results 8087, notifications 8088, gateway simulator 8090, hub
+    admit-cards 8084, scanning 8085, scoring 8086, results 8087, notifications 8088, audit 8089, gateway simulator 8090, hub
     simulator 8091, SMS 8092, WhatsApp 8093 and department 8094 simulators). The web front end on 8080 forwards /api/<service>/<path> to
     each service unchanged, so the same paths work through the public URL. Every response carries `x-trace-id`; send your own
     `x-trace-id` header to follow a request across services.
@@ -28,6 +28,8 @@ servers:
     description: results (read model)
   - url: http://localhost:8088
     description: notifications
+  - url: http://localhost:8089
+    description: audit
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer }
@@ -401,7 +403,8 @@ paths:
       responses: { '200': { description: "{ valid, reason?, centreCode, shift }" } }
   /admin/results/rebuild:
     post:
-      summary: "Empty the read model and rebuild it from scoring's and admit-cards' event history (GET /admin/events on each producer) (reviewer)"
+      summary: "Empty the read model and rebuild it from scoring's and admit-cards' event history (GET /admin/events on each producer), or with ?source=audit from the audit service's copy (reviewer)"
+      parameters: [{ name: source, in: query, schema: { type: string, enum: [producers, audit], default: producers } }]
       security: [{ bearer: [] }]
       responses: { '200': { description: "{ applied: counts per event type, ms }" } }
   /admin/results/digest:
@@ -534,3 +537,142 @@ paths:
       summary: "Every move: who, from, to, why, when (controller, reviewer)"
       security: [{ bearer: [] }]
       responses: { '200': { description: moves } }
+
+  # ---------------------------------------------------------------- M8: audit (8089)
+  /admin/trace/{traceId}:
+    get:
+      summary: "Every event carrying this trace ID, in order, each naming the event that caused it and its producer (reviewer, helpdesk, controller)"
+      security: [{ bearer: [] }]
+      parameters: [{ name: traceId, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: "{ traceId, events, causedBy, producers }" } }
+  /admin/history:
+    get:
+      summary: "Page through the audit copy of every event, optionally by type and aggregate (reviewer, service token)"
+      parameters:
+        - { name: types, in: query, schema: { type: string }, description: comma-separated event types }
+        - { name: aggregateId, in: query, schema: { type: string } }
+        - { name: after, in: query, schema: { type: integer } }
+        - { name: limit, in: query, schema: { type: integer } }
+      security: [{ bearer: [] }]
+      responses: { '200': { description: "{ events: [envelope], last }" } }
+  /admin/replay:
+    post:
+      summary: "Send history again into one consumer's queue (never a retry or dead-letter queue); consumers are idempotent, so nothing changes twice (reviewer)"
+      security: [{ bearer: [] }]
+      requestBody: { content: { application/json: { schema: { type: object, required: [queue, types], properties: { queue: { type: string }, types: { type: array, items: { type: string } }, after: { type: integer } } } } } }
+      responses: { '200': { description: "{ replayed }" } }
+  /admin/audit/stats:
+    get:
+      summary: "Events held, last sequence, trace IDs, counts by type and version (reviewer)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: stats } }
+  /admin/audit/append-only:
+    get:
+      summary: "Tries an UPDATE and a DELETE in a rolled-back transaction and reports that the database refused them (reviewer)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: "{ update: refused, delete: refused }" } }
+
+  # ---------------------------------------------------------------- M8: merit rebuild and corrections (scoring 8086)
+  /admin/merit/rebuild:
+    post:
+      summary: "Rebuild a normalisation's merit list from the audit history (marks.computed, answer keys), scoring every sheet again; writes only if it matches the published hash, otherwise 409 and an alert (reviewer)"
+      security: [{ bearer: [] }]
+      requestBody: { content: { application/json: { schema: { type: object, required: [normVersion], properties: { normVersion: { type: integer } } } } } }
+      responses: { '200': { description: "{ marks, markBatches, publishedHash, rebuiltHash, matches, written, disagreements }" }, '409': { description: rebuilt list differs } }
+  /admin/faults/merit/{normVersion}:
+    delete:
+      summary: "Fault for scenario 18: delete a merit list (reviewer; demo and CI only)"
+      security: [{ bearer: [] }]
+      parameters: [{ name: normVersion, in: path, required: true, schema: { type: integer } }]
+      responses: { '200': { description: "{ deleted }" } }
+  /admin/sheets/flagged:
+    get:
+      summary: "Sheets of candidates whose latest attendance record says absent: kept, never scored (reviewer, controller)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: "{ sheets }" } }
+  /admin/posts:
+    put:
+      summary: "Posts per department, in fill order; filled in merit order when a final result is published (controller, reviewer)"
+      security: [{ bearer: [] }]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { departments: { type: array, items: { type: object, properties: { departmentId: { type: string, example: D01 }, posts: { type: integer } } } } } } } } }
+      responses: { '200': { description: "{ departments, posts }" } }
+  /admin/selections:
+    get:
+      summary: "Who a publication revision selected, per department (controller, reviewer)"
+      security: [{ bearer: [] }]
+      parameters: [{ name: revision, in: query, required: true, schema: { type: integer } }]
+      responses: { '200': { description: "{ selections }" } }
+  /admin/normalisations/{version}/verify:
+    get:
+      summary: "Recompute a normalisation from its stored raw marks and say, per shift, whether the stored statistics and marks agree (controller, reviewer)"
+      security: [{ bearer: [] }]
+      parameters: [{ name: version, in: path, required: true, schema: { type: integer } }]
+      responses: { '200': { description: "{ version, marks, ok, shifts: [{ shift, stored, recomputed, statsAgree, marksDiffering }] }" } }
+  /admin/normalisations/recompute:
+    post:
+      summary: "Order a correction of the latest normalisation, with a reason: a new version naming the one it corrects, made once. Publish it as a new revision (controller, reviewer)"
+      security: [{ bearer: [] }]
+      requestBody: { content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string } } } } } }
+      responses: { '202': { description: "{ corrects, reason }" }, '409': { description: the latest normalisation is not current } }
+  /admin/faults/normalisation:
+    post:
+      summary: "Fault for scenario 14: normalisations computed from now get this shift's standard deviation in quarter-marks; DELETE clears it (reviewer; demo and CI only)"
+      security: [{ bearer: [] }]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { shift: { type: integer } } } } } }
+      responses: { '200': { description: "{ shift }" } }
+
+  # ---------------------------------------------------------------- M8: selections (results 8087)
+  /selections/me:
+    get:
+      summary: "A candidate's selection as of now: selected (department, rank, revision), withdrawn by a correction (with the reason), or not selected. Nothing before the announced minute."
+      security: [{ bearer: [] }]
+      responses: { '200': { description: "{ state, departmentId?, rank?, revision?, reason? }" } }
+  /departments/{dept}/selections:
+    get:
+      summary: "A department's current selection; a department token reads only its own (department, controller, reviewer)"
+      security: [{ bearer: [] }]
+      parameters: [{ name: dept, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: "{ departmentId, revision, reason, selected: [{ applicationNo, rank }] }" }, '403': { description: another department } }
+
+  # ---------------------------------------------------------------- M8: attendance and review (scanning 8085)
+  /hub/attendance:
+    post:
+      summary: "Attendance records from a hub (hub signature), each with the centre's sequence number; a repeat is ignored, the same sequence with a different status is 409. Emits attendance.recorded."
+      requestBody: { content: { application/json: { schema: { type: object, properties: { hubId: { type: string }, centreId: { type: integer }, shift: { type: integer }, records: { type: array, items: { type: object, properties: { candidateId: { type: string }, seq: { type: integer }, status: { type: string, enum: [present, absent] } } } } } } } } }
+      responses: { '200': { description: "{ received, new }" }, '409': { description: a sequence number reused with a different status } }
+  /review/claim:
+    post:
+      summary: "Claim up to 100 sheets the machine could not read, for REVIEW_LEASE_MS (10 minutes) of platform time; reviewers never share a sheet (scan_reviewer, reviewer)"
+      security: [{ bearer: [] }]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { limit: { type: integer, default: 20 } } } } } }
+      responses: { '200': { description: "{ claimedUntil, sheets: [{ sheetId, shift, problem }] }" } }
+  /review/sheets/{id}/image:
+    get:
+      summary: "The sheet image, for a reviewer (scan_reviewer, reviewer)"
+      security: [{ bearer: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: image/png } }
+  /review/sheets/{id}:
+    post:
+      summary: "A person's reading: the letters marked at each of the 150 questions. Reads the sheet and emits sheet.read once; the same answer again is 200, a different one or one without a live claim is 409 (scan_reviewer, reviewer)"
+      security: [{ bearer: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody: { content: { application/json: { schema: { type: object, required: [marks], properties: { marks: { type: array, minItems: 150, maxItems: 150, items: { type: string, example: AC } } } } } } }
+      responses: { '201': { description: read }, '200': { description: the same answer again }, '409': { description: no live claim, or already read differently } }
+  /admin/review/stats:
+    get:
+      summary: "Review queue progress: waiting, claimed, reviewed, reviewers (scan_reviewer, reviewer, controller)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: "{ waiting, claimed, reviewed, reviewers }" } }
+
+  # ---------------------------------------------------------------- M8: every service (ops)
+  /admin/faults/busy:
+    get:
+      summary: "Messages and timers this service's processes are working on now (from Redis); the runner's settle check reads it"
+      responses: { '200': { description: "{ held, total }" } }
+  /admin/faults/pin:
+    post:
+      summary: "Make a component behave as an older build that reads an event type only up to a version (scenario 17; reviewer; demo and CI only). DELETE removes every pin."
+      security: [{ bearer: [] }]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { component: { type: string }, type: { type: string }, version: { type: integer } } } } } }
+      responses: { '200': { description: pinned } }
