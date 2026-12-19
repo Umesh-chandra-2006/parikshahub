@@ -228,14 +228,19 @@ export async function main(): Promise<void> {
 
   // A person orders a correction of the latest normalisation, with a reason. The scoring-worker computes
   // a new version from the same inputs; a correcting publication is then a new numbered revision.
+  // The request names the version it corrects, so asking again for the same one changes nothing.
   app.post(
-    '/admin/normalisations/recompute',
+    '/admin/normalisations/:version/recompute',
     requireRole('controller', 'reviewer'),
     h(async (req, res) => {
+      const corrects = z.coerce.number().int().parse(req.params.version);
       const { reason } = z.object({ reason: z.string().min(10).max(500) }).parse(req.body);
+      const [done] = await db.select().from(normalisations).where(eq(normalisations.corrects, corrects));
+      if (done) return res.json({ corrects, correctedBy: done.version, already: true });
       const st = await status();
-      if (!st.latestNormalisation || !st.latestNormalisationIsCurrent) throw new HttpError(409, 'the latest normalisation is not current; nothing to correct yet');
-      const corrects = st.latestNormalisation.version;
+      if (!st.latestNormalisation || !st.latestNormalisationIsCurrent || st.latestNormalisation.version !== corrects) {
+        throw new HttpError(409, `normalisation ${corrects} is not the latest current one; only that can be corrected`);
+      }
       await db.transaction((tx) => emit(tx, makeEvent('normalisation.recompute.requested', 1, String(corrects), 1, { corrects, reason })));
       res.status(202).json({ corrects, reason });
     }),

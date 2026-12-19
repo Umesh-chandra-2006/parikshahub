@@ -608,12 +608,13 @@ paths:
       security: [{ bearer: [] }]
       parameters: [{ name: version, in: path, required: true, schema: { type: integer } }]
       responses: { '200': { description: "{ version, marks, ok, shifts: [{ shift, stored, recomputed, statsAgree, marksDiffering }] }" } }
-  /admin/normalisations/recompute:
+  /admin/normalisations/{version}/recompute:
     post:
-      summary: "Order a correction of the latest normalisation, with a reason: a new version naming the one it corrects, made once. Publish it as a new revision (controller, reviewer)"
+      summary: "Order a correction of this normalisation (it must be the latest current one), with a reason: a new version naming the one it corrects, made once; asking again answers already corrected. Publish it as a new revision (controller, reviewer)"
       security: [{ bearer: [] }]
+      parameters: [{ name: version, in: path, required: true, schema: { type: integer } }]
       requestBody: { content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string } } } } } }
-      responses: { '202': { description: "{ corrects, reason }" }, '409': { description: the latest normalisation is not current } }
+      responses: { '202': { description: "{ corrects, reason }" }, '200': { description: "{ corrects, correctedBy, already: true }" }, '409': { description: not the latest current normalisation } }
   /admin/faults/normalisation:
     post:
       summary: "Fault for scenario 14: normalisations computed from now get this shift's standard deviation in quarter-marks; DELETE clears it (reviewer; demo and CI only)"

@@ -365,17 +365,18 @@ export const s14: Scenario = {
     if (down) await dept('/control/faults', { body: { downDepts: [down] } });
     await ok('DELETE', `${urls.scoring()}/admin/faults/normalisation`, { token: reviewer });
     const reason = `shift ${BAD_SHIFT + 1} standard deviation was computed in quarter-marks; corrected`;
-    await ok('POST', `${urls.scoring()}/admin/normalisations/recompute`, { token: reviewer, body: { reason } });
+    await ok('POST', `${urls.scoring()}/admin/normalisations/${v1}/recompute`, { token: reviewer, body: { reason } });
     await waitSettled(reviewer);
     const norm2 = await currentNormalisation(reviewer, 'corrected normalisation', true);
     const v2 = norm2.version as number;
     const ver2 = await ok('GET', `${urls.scoring()}/admin/normalisations/${v2}/verify`, { token: reviewer });
     checks.push(check('a new normalisation version corrects the old one, says which and why, and verifies', v2 === v1 + 1 && norm2.corrects === v1 && norm2.correctionReason === reason && ver2.ok === true,
       `version ${v2} corrects ${norm2.corrects}: "${norm2.correctionReason}"`));
-    const again = await ok('POST', `${urls.scoring()}/admin/normalisations/recompute`, { token: reviewer, body: { reason } });
+    const again = await ok('POST', `${urls.scoring()}/admin/normalisations/${v1}/recompute`, { token: reviewer, body: { reason } });
     await waitSettled(reviewer);
     const norm3 = await currentNormalisation(reviewer, 'latest normalisation', true);
-    checks.push(check('ordering the correction twice makes no third version', norm3.version === v2, `asked to correct ${again.corrects}; latest is ${norm3.version}`));
+    checks.push(check('ordering the same correction again makes no third version', again.already === true && again.correctedBy === v2 && norm3.version === v2,
+      `second order: already corrected by v${again.correctedBy}; latest is v${norm3.version}`));
 
     const right = await marksOf(v2);
     const byCand = new Map(wrong.map((m) => [m.candidateId, m]));
