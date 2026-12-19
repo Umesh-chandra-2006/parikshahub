@@ -9,6 +9,7 @@ import type express from 'express';
 import { Redis } from 'ioredis';
 import { z } from 'zod';
 import { log } from './log.js';
+import { hardKill } from './crash.js';
 
 let redis: Redis | undefined;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -21,10 +22,12 @@ export async function initOps(url: string, component: string): Promise<void> {
     said = true;
     await sleep(500);
   }
+  // Counted at every start, so a scenario can prove a killed worker really restarted.
+  await redis.incr(`boots:${component}`);
   const beat = async () => {
     if (await redis!.exists(`down:${component}`)) {
       log.error('down switch set: killing this process with SIGKILL', { component });
-      process.kill(process.pid, 'SIGKILL');
+      hardKill();
     }
     await redis!.set(`up:${component}`, String(process.pid), 'PX', 3000);
   };
@@ -61,6 +64,10 @@ export function addOpsRoutes(
     const keys = await r().keys('down:*');
     if (keys.length) await r().del(...keys);
     res.json({ cleared: keys.map((k) => k.slice(5)) });
+  }));
+  app.get('/admin/faults/boots/:component', requireRole('reviewer'), h(async (req, res) => {
+    const c = Component.parse(req.params.component);
+    res.json({ component: c, boots: Number((await r().get(`boots:${c}`)) ?? 0) });
   }));
   app.get('/admin/faults/up', requireRole('reviewer'), h(async (_req, res) => {
     const keys = await r().keys('up:*');

@@ -85,6 +85,7 @@ export const s4: Scenario = {
     checks.push(check('admit cards holds every published seat', before.seatHolders === scale, `${before.seatHolders} of ${scale}`));
 
     const half = Math.floor(scale / 2);
+    const bootsBefore = (await ok('GET', `${urls.applications()}/admin/faults/boots/card-worker`, { token: reviewer })).boots;
     await ok('POST', `${urls.admitCards()}/admin/faults/crash`, { token: reviewer, body: { component: 'card-worker', afterJobs: half } });
     const started = Date.now();
     const rel = await ok('POST', `${urls.admitCards()}/admin/cards/release`, { token: reviewer });
@@ -114,7 +115,8 @@ export const s4: Scenario = {
     const secs = (Date.now() - started) / 1000;
     log(`  ${done.generated} cards in ${Math.round(secs)} s (${Math.round(done.generated / secs)} a second, worker killed once)`);
     const crash = await ok('GET', `${urls.admitCards()}/admin/faults/crash/card-worker`, { token: reviewer });
-    checks.push(check('a card-worker was really killed (SIGKILL) halfway', crash.fired === 1, `fired ${crash.fired} time(s)`));
+    const bootsAfter = (await ok('GET', `${urls.applications()}/admin/faults/boots/card-worker`, { token: reviewer })).boots;
+    checks.push(check('a card-worker was really killed (SIGKILL) halfway and restarted', crash.fired === 1 && bootsAfter > bootsBefore, `fired ${crash.fired} time(s); card-worker starts ${bootsBefore} -> ${bootsAfter}`));
 
     // An urgent reissue while nothing else is running: the old QR must fail at once, the new one pass.
     const a = people[0];

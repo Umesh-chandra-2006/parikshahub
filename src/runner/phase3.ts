@@ -181,6 +181,8 @@ async function rescoreRun(ctx: Ctx, crash: boolean) {
   const perShift = [0, 1, 2].map((s) => w.seats.filter((x) => x.shift === s).length);
   const jobs = perShift.reduce((t, n) => t + Math.ceil(n / 500), 0);
   const killAt = Math.max(1, Math.ceil(jobs / 2));
+  const boots = async () => (await ok('GET', `${urls.applications()}/admin/faults/boots/scoring-worker`, { token: reviewer })).boots as number;
+  const bootsBefore = await boots();
   if (crash) {
     await ok('POST', `${urls.scoring()}/admin/faults/crash`, { token: reviewer, body: { component: 'scoring-worker', afterJobs: killAt } });
     log(`  re-score: ${jobs} jobs of up to 500 sheets; scoring-worker will be SIGKILLed inside job ${killAt}, before it commits`);
@@ -189,6 +191,7 @@ async function rescoreRun(ctx: Ctx, crash: boolean) {
   await waitSettled(reviewer);
   const n2 = await currentNormalisation(reviewer, 'normalisation on final keys', true);
   const fired = crash ? (await ok('GET', `${urls.scoring()}/admin/faults/crash/scoring-worker`, { token: reviewer })).fired : 0;
+  const restarts = (await boots()) - bootsBefore;
   const appNo = new Map(w.seats.map((s) => [s.candidateId, s.applicationNo]));
   const scores: string[] = [];
   for (const shift of [0, 1, 2]) {
@@ -207,7 +210,7 @@ async function rescoreRun(ctx: Ctx, crash: boolean) {
   }
   let rawDiffers = 0;
   for (const s of w.seats) if (oracleRaw(answers.get(s.candidateId)!, keys2[s.shift]).q !== marks.find((m) => m.candidateId === s.candidateId)?.rawQ) rawDiffers++;
-  return { sheets: w.seats.length, jobs, killAt, fired, n1, n2, scoresDigest: sha(scores.sort().join(',')), scores: scores.length, marksDigest, marks: marks.length, oracleDiffers, rawDiffers };
+  return { sheets: w.seats.length, jobs, killAt, fired, restarts, n1, n2, scoresDigest: sha(scores.sort().join(',')), scores: scores.length, marksDigest, marks: marks.length, oracleDiffers, rawDiffers };
 }
 
 export const s11: Scenario = {
@@ -222,13 +225,14 @@ export const s11: Scenario = {
     const a = await rescoreRun(ctx, true);
     ctx.log(`  run with the crash: ${a.sheets} sheets re-scored in ${Math.round((Date.now() - t) / 1000)} s; crash fired ${a.fired} time(s); normalisation v${a.n1.version} -> v${a.n2.version}`);
     const crashRun = await ok('GET', `${urls.scoring()}/admin/invariants`, { token: ctx.reviewer });
-    checks.push(check('the scoring-worker was really killed (SIGKILL) inside a re-score job', a.fired === 1, `fired ${a.fired}; ${a.jobs} jobs, kill in job ${a.killAt}`));
+    checks.push(check('the scoring-worker was really killed (SIGKILL) inside a re-score job and restarted', a.fired === 1 && a.restarts >= 1, `fired ${a.fired}; restarted ${a.restarts} time(s); ${a.jobs} jobs, kill in job ${a.killAt}`));
     checks.push(check('after the crash: every sheet scored once against the final key', a.scores === a.sheets && crashRun.invariant4.checks.scoredTwiceAgainstOneKey === 0, `${a.scores} scores for ${a.sheets} sheets`));
     checks.push(check('after the crash: every mark equals the independent oracle', a.oracleDiffers === 0 && a.rawDiffers === 0 && a.marks === a.sheets, `${a.oracleDiffers} marks and ${a.rawDiffers} raw marks differ of ${a.marks}`));
 
     // The clean run: the same seed from an empty platform, no crash.
     await resetWorld(ctx.reviewer);
     const b = await rescoreRun(ctx, false);
+    checks.push(check('the clean run had no crash and no restart', b.fired === 0 && b.restarts === 0, `restarts ${b.restarts}`));
     checks.push(check('clean run (same seed, no crash) has the same merit list hash', a.n2.meritHash === b.n2.meritHash, `${a.n2.meritHash.slice(0, 16)} vs ${b.n2.meritHash.slice(0, 16)}`));
     checks.push(check('clean run has identical raw scores, per-question outcomes and image hashes for every sheet', a.scoresDigest === b.scoresDigest && a.scores === b.scores, `${a.scores} vs ${b.scores} scores`));
     checks.push(check('clean run has identical normalised marks and ranks for every candidate', a.marksDigest === b.marksDigest, `${a.marks} vs ${b.marks} marks`));
@@ -280,6 +284,79 @@ export const s16: Scenario = {
     checks.push(check('publication is refused while sheets are unread', pub.status === 409, `HTTP ${pub.status}`));
     const q = (await (await fetch(`${process.env.RABBIT_API_URL ?? 'http://localhost:15672'}/api/queues/%2F/scan-worker.sheets`, { headers: { authorization: 'Basic ' + Buffer.from(`parikshahub:${process.env.RABBIT_PASS ?? 'dev-only-rabbit'}`).toString('base64') } })).json()) as { messages: number };
     checks.push(check('the scan-worker queue is empty: nothing is stuck behind the corrupt files', q.messages === 0, `${q.messages} waiting`));
+    return checks;
+  },
+};
+
+// ---------------------------------------------------------------- scenario 13
+export const s13: Scenario = {
+  id: 13,
+  title: 'Result-day message to everyone: SMS at 100 a second that silently loses 2%; the unreached are found and reached on WhatsApp; no duplicate on a channel',
+  defaultScale: 20_000,
+  scaleUnit: 'candidates notified',
+  needs: ['applications', 'payments', 'allocation', 'notifications', 'smsSim', 'whatsappSim'],
+  async run(ctx) {
+    const { seed, scale, reviewer, log } = ctx;
+    const checks: StepCheck[] = [];
+    const vc = (v: 'smsSim' | 'whatsappSim', p: string) => ok('GET', `${urls[v]()}${p}`, { headers: { 'x-control-token': process.env.CONTROL_TOKEN ?? 'dev-only-control' } });
+    await seedWorld(reviewer, seed, scale, log);
+    await waitSettled(reviewer);
+    const stats = await ok('GET', `${urls.notifications()}/admin/notifications/stats`, { token: reviewer });
+    checks.push(check('notifications knows every applicant (from application events, no phone numbers in events)', stats.recipients === scale, `${stats.recipients} of ${scale}`));
+
+    // A real crash of the SMS worker a third of the way through, after the vendor accepted a message.
+    const boots = async () => (await ok('GET', `${urls.applications()}/admin/faults/boots/sms-worker`, { token: reviewer })).boots as number;
+    const bootsBefore = await boots();
+    await ok('POST', `${urls.notifications()}/admin/faults/crash`, { token: reviewer, body: { component: 'sms-worker', afterJobs: Math.max(1, Math.floor(scale / 3)) } });
+
+    const body = { key: `result-day-${seed}`, kind: 'result-published', text: 'ParikshaHub: the result is published. Log in to see your marks and rank.', priority: 'bulk' };
+    const t0 = Date.now();
+    const n1 = await ok('POST', `${urls.notifications()}/admin/notices`, { token: reviewer, body });
+    const n2 = await ok('POST', `${urls.notifications()}/admin/notices`, { token: reviewer, body });
+    checks.push(check('creating the same notice twice gives the one notice', n1.created === true && n2.created === false && n1.id === n2.id, `recipients ${n1.recipients}`));
+    const plan = await ok('GET', `${urls.notifications()}/admin/notices/${n1.id}`, { token: reviewer });
+    const smsCapacity = Math.floor((plan.config.smsRatePerSec * plan.config.noticeDeadlineMs) / 1000);
+    const planned = (ch: string) => plan.byChannel.filter((b: any) => b.channel === ch).reduce((t: number, b: any) => t + b.n, 0);
+    checks.push(check('the split follows the configured rate and deadline (SMS up to rate x deadline, the rest WhatsApp)', planned('sms') === Math.min(scale, smsCapacity) && planned('whatsapp') === Math.max(0, scale - smsCapacity),
+      `SMS ${planned('sms')}, WhatsApp ${planned('whatsapp')}; config ${JSON.stringify(plan.config)}`));
+
+    // Wait until no SMS is queued or in flight, then let receipts land, then let the receipt window pass on the platform clock.
+    let lastLog = 0;
+    await waitFor('every SMS sent', async () => {
+      const p = await ok('GET', `${urls.notifications()}/admin/notices/${n1.id}`, { token: reviewer });
+      const open = p.byChannel.filter((b: any) => b.channel === 'sms' && ['queued', 'sending'].includes(b.status)).reduce((t: number, b: any) => t + b.n, 0);
+      if (Date.now() - lastLog > 30_000) {
+        lastLog = Date.now();
+        log(`    ${p.reached} reached, ${open} SMS still to send (${Math.round((Date.now() - t0) / 1000)} s)`);
+      }
+      return open === 0;
+    }, 3 * 3_600_000, 1000);
+    const smsSecs = (Date.now() - t0) / 1000;
+    await new Promise((r) => setTimeout(r, 5000));
+    await ok('POST', `${urls.applications()}/admin/clock/advance`, { token: reviewer, body: { ms: plan.config.smsReceiptWindowMs + 1000 } });
+    const done = await waitFor('everyone reached', async () => {
+      const p = await ok('GET', `${urls.notifications()}/admin/notices/${n1.id}`, { token: reviewer });
+      return p.open === 0 ? p : null;
+    }, 3_600_000, 1000);
+    const secs = (Date.now() - t0) / 1000;
+    log(`  ${done.reached} of ${scale} reached in ${Math.round(secs)} s (SMS phase ${Math.round(smsSecs)} s)`);
+
+    const sms = await vc('smsSim', '/control/state');
+    const wa = await vc('whatsappSim', '/control/state');
+    const droppedRefs = new Set((await vc('smsSim', '/control/dropped')).refs as string[]);
+    const noReceipt = (await ok('GET', `${urls.notifications()}/admin/notices/${n1.id}/no-receipt`, { token: reviewer })).refs as { channel: string; ref: string }[];
+    const smsNoReceipt = new Set(noReceipt.filter((r) => r.channel === 'sms').map((r) => r.ref));
+    const same = droppedRefs.size === smsNoReceipt.size && [...droppedRefs].every((r) => smsNoReceipt.has(r));
+    checks.push(check('everyone was reached on at least one channel', done.reached === scale && done.unreached === 0, `${done.reached} of ${scale}`));
+    checks.push(check('the SMS vendor dropped about 2% silently (accepted, no receipt)', sms.dropped > 0, `${sms.dropped} of ${sms.accepted} (${((100 * sms.dropped) / Math.max(1, sms.accepted)).toFixed(2)}%)`));
+    checks.push(check('the unreached found are exactly the messages the vendor dropped', same, `vendor dropped ${droppedRefs.size}, no receipt found ${smsNoReceipt.size}`));
+    checks.push(check('each of them was reached on WhatsApp; never sent the SMS again', done.smsFallbacksToWhatsapp === droppedRefs.size && wa.delivered === droppedRefs.size + planned('whatsapp'),
+      `fallbacks ${done.smsFallbacksToWhatsapp}; WhatsApp delivered ${wa.delivered}`));
+    checks.push(check('no phone got the notice twice on one channel (the vendors\' own record)', sms.phonesGivenOneNoticeTwice === 0 && wa.phonesGivenOneNoticeTwice === 0, `SMS ${sms.phonesGivenOneNoticeTwice}, WhatsApp ${wa.phonesGivenOneNoticeTwice}`));
+    checks.push(check('the SMS rate never went above the vendor\'s 100 a second', sms.maxPerSecond <= plan.config.smsRatePerSec, `max ${sms.maxPerSecond} in one second; ${sms.rejected429} refused with 429; ${Math.round(sms.accepted / smsSecs)} a second on average`));
+    const crash = await ok('GET', `${urls.notifications()}/admin/faults/crash/sms-worker`, { token: reviewer });
+    const restarts = (await boots()) - bootsBefore;
+    checks.push(check('the SMS worker was really killed mid-run and restarted; its resends were recognised by reference', crash.fired === 1 && restarts >= 1, `fired ${crash.fired}, restarted ${restarts}, references sent again ${sms.repeatedRef}`));
     return checks;
   },
 };

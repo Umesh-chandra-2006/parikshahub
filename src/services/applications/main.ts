@@ -202,6 +202,18 @@ export async function main(): Promise<void> {
     }),
   );
 
+  // Internal: phone numbers, only for the notification channel workers, only at send time.
+  app.post(
+    '/internal/contacts',
+    requireRole('service'),
+    h(async (req, res) => {
+      if (!['sms-worker', 'whatsapp-worker'].includes(req.principal!.sub)) throw new HttpError(403, 'only the notification workers may read phone numbers');
+      const ids = z.array(z.string().uuid()).max(1000).parse(req.body.candidateIds);
+      const rows = ids.length ? await db.select({ candidateId: candidates.id, phone: candidates.phone }).from(candidates).where(inArray(candidates.id, ids)) : [];
+      res.json({ contacts: rows });
+    }),
+  );
+
   // Internal: the date of birth breaks merit ties (brief: fewer wrong answers,
   // then earlier date of birth). Scoring asks for it only when ranking.
   app.post(

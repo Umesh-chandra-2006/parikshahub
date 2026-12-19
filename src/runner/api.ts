@@ -10,12 +10,16 @@ export const urls = {
   scanning: () => env('SCANNING_URL', 'http://localhost:8085'),
   scoring: () => env('SCORING_URL', 'http://localhost:8086'),
   results: () => env('RESULTS_URL', 'http://localhost:8087'),
+  notifications: () => env('NOTIFICATIONS_URL', 'http://localhost:8088'),
+  smsSim: () => env('SMS_SIM_URL', 'http://localhost:8092'),
+  whatsappSim: () => env('WHATSAPP_SIM_URL', 'http://localhost:8093'),
+  departmentSim: () => env('DEPARTMENT_SIM_URL', 'http://localhost:8094'),
   gateway: () => env('GATEWAY_URL', 'http://localhost:8090'),
   hub: () => env('HUB_URL', 'http://localhost:8091'),
 };
 export type Component = keyof typeof urls;
 /** Services with a database, an outbox and the admin reset. */
-export const SERVICES = ['applications', 'payments', 'allocation', 'admitCards', 'scanning', 'scoring', 'results'] as const;
+export const SERVICES = ['applications', 'payments', 'allocation', 'admitCards', 'scanning', 'scoring', 'results', 'notifications'] as const;
 
 export type Res<T = any> = { status: number; body: T };
 

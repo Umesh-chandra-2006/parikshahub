@@ -103,7 +103,19 @@ export async function checkInvariants(reviewer: string): Promise<Check[]> {
       });
     }
   }
-  out.push(notBuilt(9, 'M7 notifications'));
+  // 9: notifications' own record, and what the vendors themselves received.
+  if (!(await running(['notifications'])).length) out.push(notBuilt(9, 'notifications not running'));
+  else {
+    const nt = await ok('GET', `${urls.notifications()}/admin/invariants`, { token: reviewer });
+    if (!nt.applicable) out.push({ n: 9, name: NAMES[8], status: 'N/A', detail: 'no notice sent in this scenario' });
+    else {
+      const sims = await running(['smsSim', 'whatsappSim'] as const);
+      const twice: string[] = [];
+      for (const v of sims) twice.push(`${v} ${(await ok('GET', `${urls[v]()}/control/state`, { headers: control() })).phonesGivenOneNoticeTwice}`);
+      const vendorsOk = twice.every((t) => t.endsWith(' 0'));
+      out.push({ n: 9, name: NAMES[8], status: nt.ok && vendorsOk ? 'PASS' : 'FAIL', detail: `${JSON.stringify(nt.checks)}; phones given one notice twice: ${twice.join(', ')}` });
+    }
+  }
 
   // 10: probe with two real candidate logins.
   out.push(await probeOwnership(reviewer));

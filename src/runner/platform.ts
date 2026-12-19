@@ -56,7 +56,7 @@ export async function resetWorld(reviewer: string): Promise<void> {
   // A reset also empties the service's bucket; on a slow disk that can take minutes.
   for (const s of await running(SERVICES)) await ok('POST', `${urls[s]()}/admin/reset`, { token: reviewer, timeoutMs: 600_000 });
   await ok('POST', `${urls.gateway()}/control/reset`, { headers: control() });
-  if ((await running(['hub'])).length) await ok('POST', `${urls.hub()}/control/reset`, { headers: control() });
+  for (const sim of await running(['hub', 'smsSim', 'whatsappSim', 'departmentSim'] as const)) await ok('POST', `${urls[sim]()}/control/reset`, { headers: control() });
   await ok('POST', `${urls.applications()}/admin/clock/reset`, { token: reviewer });
   await ok('DELETE', `${urls.applications()}/admin/alerts`, { token: reviewer });
   await sleep(500);

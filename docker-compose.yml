@@ -18,6 +18,9 @@ x-s3: &s3
 x-app: &app
   image: parikshahub:local
   pull_policy: never
+  # An init process is PID 1, so a worker's SIGKILL of itself really kills it
+  # (the kernel ignores a signal PID 1 sends itself; found in Phase 3).
+  init: true
   restart: unless-stopped
   mem_limit: 192m
   environment: &app-env
@@ -41,6 +44,21 @@ x-app: &app
     postgres: { condition: service_healthy }
     redis: { condition: service_healthy }
     rabbitmq: { condition: service_healthy }
+
+# Notification settings shared by the service, its workers and the vendor simulators.
+x-notify-config: &notify-config
+  SMS_RATE_PER_SEC: ${SMS_RATE_PER_SEC:-100}
+  WHATSAPP_RATE_PER_SEC: ${WHATSAPP_RATE_PER_SEC:-400}
+  NOTICE_DEADLINE_MS: ${NOTICE_DEADLINE_MS:-1800000}
+  SMS_RECEIPT_WINDOW_MS: ${SMS_RECEIPT_WINDOW_MS:-120000}
+  WHATSAPP_RECEIPT_WINDOW_MS: ${WHATSAPP_RECEIPT_WINDOW_MS:-600000}
+  SMS_VENDOR_URL: http://sms-sim:8080
+  WHATSAPP_VENDOR_URL: http://whatsapp-sim:8080
+  DEPARTMENT_URL: http://department-sim:8080
+  DEPARTMENTS: D01
+  VENDOR_KEY_SMS: ${VENDOR_KEY_SMS:-dev-only-sms-key}
+  VENDOR_KEY_WHATSAPP: ${VENDOR_KEY_WHATSAPP:-dev-only-whatsapp-key}
+  DEPT_KEY_D01: ${DEPT_KEY_D01:-dev-only-dept-d01}
 
 services:
   # ---------- data stores and broker (always start) ----------
@@ -283,6 +301,86 @@ services:
       DATABASE_URL: postgres://results:${PG_PASS_RESULTS:-dev-only-results}@postgres:5432/results
     healthcheck: { disable: true }
 
+  # ---------- module 7: notifications ----------
+  # Rates, receipt windows and the 30-minute deadline are configuration (docs/solution.md, decisions 1 to 3).
+  notifications:
+    <<: *app
+    profiles: [all, m7]
+    command: ["notifications"]
+    environment: &notify-env
+      <<: [*app-env, *notify-config]
+      DATABASE_URL: postgres://notifications:${PG_PASS_NOTIFICATIONS:-dev-only-notifications}@postgres:5432/notifications
+    ports: ["8088:8080"]
+
+  sms-worker:
+    <<: *app
+    profiles: [all, m7]
+    command: ["sms-worker"]
+    mem_limit: 160m
+    environment:
+      <<: *notify-env
+      NODE_OPTIONS: --max-old-space-size=112
+      APPLICATIONS_URL: http://applications:8080
+    healthcheck: { disable: true }
+
+  whatsapp-worker:
+    <<: *app
+    profiles: [all, m7]
+    command: ["whatsapp-worker"]
+    mem_limit: 160m
+    environment:
+      <<: *notify-env
+      NODE_OPTIONS: --max-old-space-size=112
+      APPLICATIONS_URL: http://applications:8080
+    healthcheck: { disable: true }
+
+  webhook-worker:
+    <<: *app
+    profiles: [all, m7]
+    command: ["webhook-worker"]
+    mem_limit: 128m
+    environment:
+      <<: *notify-env
+      NODE_OPTIONS: --max-old-space-size=96
+    healthcheck: { disable: true }
+
+  sms-sim:
+    <<: *app
+    profiles: [all, m7]
+    command: ["sms-sim"]
+    mem_limit: 256m
+    environment:
+      <<: [*app-env, *notify-config]
+      NODE_OPTIONS: --max-old-space-size=192
+      VENDOR_RATE_PER_SEC: "100"
+      DROP_RATE: "0.02"
+    depends_on: {}
+    ports: ["8092:8080"]
+
+  whatsapp-sim:
+    <<: *app
+    profiles: [all, m7]
+    command: ["whatsapp-sim"]
+    mem_limit: 256m
+    environment:
+      <<: [*app-env, *notify-config]
+      NODE_OPTIONS: --max-old-space-size=192
+      VENDOR_RATE_PER_SEC: "400"
+      DROP_RATE: "0"
+    depends_on: {}
+    ports: ["8093:8080"]
+
+  department-sim:
+    <<: *app
+    profiles: [all, m7]
+    command: ["department-sim"]
+    mem_limit: 96m
+    environment:
+      <<: [*app-env, *notify-config]
+      NODE_OPTIONS: --max-old-space-size=64
+    depends_on: {}
+    ports: ["8094:8080"]
+
   # ---------- web front end (candidate, staff, control room) ----------
   web:
     <<: *app
@@ -299,6 +397,7 @@ services:
       SCANNING_URL: http://scanning:8080
       SCORING_URL: http://scoring:8080
       RESULTS_URL: http://results:8080
+      NOTIFICATIONS_URL: http://notifications:8080
       RABBIT_API_URL: http://rabbitmq:15672
       RABBIT_PASS: ${RABBIT_PASS:-dev-only-rabbit}
     depends_on:
@@ -324,6 +423,10 @@ services:
       SCANNING_URL: http://scanning:8080
       SCORING_URL: http://scoring:8080
       RESULTS_URL: http://results:8080
+      NOTIFICATIONS_URL: http://notifications:8080
+      SMS_SIM_URL: http://sms-sim:8080
+      WHATSAPP_SIM_URL: http://whatsapp-sim:8080
+      DEPARTMENT_SIM_URL: http://department-sim:8080
       GATEWAY_URL: http://gateway-sim:8080
       HUB_URL: http://hub-sim:8080
       RABBIT_API_URL: http://rabbitmq:15672

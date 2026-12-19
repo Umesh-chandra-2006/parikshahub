@@ -13,6 +13,9 @@ on:
       scale4:
         description: Scenario 4 scale (admit cards)
         default: '20000'
+      scale13:
+        description: Scenario 13 scale (candidates notified)
+        default: '20000'
 
 jobs:
   unit:
@@ -73,6 +76,9 @@ jobs:
       - name: Scenario 16 (corrupt sheet images)
         if: always() && steps.up.outcome == 'success'
         run: bash scripts/ci-step.sh scenario-16 docker compose run --rm runner scenario 16 --seed 42
+      - name: Scenario 13 (result-day SMS with 2% silent loss, WhatsApp fallback)
+        if: always() && steps.up.outcome == 'success'
+        run: bash scripts/ci-step.sh scenario-13 docker compose run --rm runner scenario 13 --seed 42 --scale ${{ github.event.inputs.scale13 || '20000' }}
       - name: Memory used by each container
         if: always()
         run: |

@@ -13,7 +13,7 @@ export async function countJobAndMaybeCrash(redis: Redis, component: string): Pr
     await redis.incr(`crash:fired:${component}`);
     await redis.del(key);
     log.error('crash switch fired: killing this process with SIGKILL', { component });
-    process.kill(process.pid, 'SIGKILL');
+    hardKill();
   }
 }
 
@@ -28,4 +28,13 @@ export async function crashState(redis: Redis, component: string): Promise<{ arm
 
 export async function clearCrash(redis: Redis, component: string): Promise<void> {
   await redis.del(`crash:${component}`, `crash:fired:${component}`);
+}
+
+/**
+ * SIGKILL this process. As PID 1 (no init process) the kernel would ignore it,
+ * so then exit at once instead, without clean-up; compose runs an init process.
+ */
+export function hardKill(): never {
+  if (process.pid !== 1) process.kill(process.pid, 'SIGKILL');
+  process.exit(137);
 }
