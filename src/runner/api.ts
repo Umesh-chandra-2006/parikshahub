@@ -1,5 +1,6 @@
 // HTTP client for the runner: it talks to the platform only through its
 // documented interfaces, exactly as a reviewer's own scenarios would.
+import { request as httpRequest } from 'node:http';
 import { env } from '../lib/config.js';
 
 export const urls = {
@@ -31,12 +32,11 @@ export async function call<T = any>(
   const headers: Record<string, string> = { ...(opts.headers ?? {}) };
   if (opts.body !== undefined) headers['content-type'] = 'application/json';
   if (opts.token) headers.authorization = `Bearer ${opts.token}`;
-  const r = await fetch(url, {
-    method,
-    headers,
-    body: opts.raw ? new Uint8Array(opts.raw) : opts.body === undefined ? undefined : JSON.stringify(opts.body),
-    signal: AbortSignal.timeout(opts.timeoutMs ?? 120_000),
-  });
+  const payload = opts.raw ? new Uint8Array(opts.raw) : opts.body === undefined ? undefined : JSON.stringify(opts.body);
+  const timeoutMs = opts.timeoutMs ?? 120_000;
+  // fetch gives up after 5 minutes without response headers, whatever the signal says; longer
+  // calls (a reset emptying a bucket on a slow disk, a large upload) go through node:http.
+  const r = timeoutMs > 290_000 ? await longCall(method, url, headers, payload, timeoutMs) : await fetch(url, { method, headers, body: payload, signal: AbortSignal.timeout(timeoutMs) });
   const text = await r.text();
   let body: any = text;
   try {
@@ -45,6 +45,20 @@ export async function call<T = any>(
     /* not JSON */
   }
   return { status: r.status, body };
+}
+
+function longCall(method: string, url: string, headers: Record<string, string>, payload: string | Uint8Array | undefined, timeoutMs: number): Promise<{ status: number; text(): Promise<string> }> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(url, { method, headers, timeout: timeoutMs }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, text: async () => Buffer.concat(chunks).toString('utf8') }));
+      res.on('error', reject);
+    });
+    req.on('timeout', () => req.destroy(new Error(`timeout after ${timeoutMs} ms: ${method} ${url}`)));
+    req.on('error', reject);
+    req.end(payload);
+  });
 }
 
 /** Like call, but throws on any status outside 2xx. */
