@@ -19,7 +19,7 @@ import { serviceToken } from '../../lib/auth.js';
 import { EnvelopeSchema, type Envelope } from '../../lib/envelope.js';
 import { log } from '../../lib/log.js';
 import { explainChange } from '../../lib/marking.js';
-import { cards, keys, marks, normalisations, publications } from './schema.js';
+import { cards, keys, marks, normalisations, publications, selectionRounds, selections } from './schema.js';
 import { ALL_TYPES, project, PROJECTED_TYPES } from './project.js';
 
 export const CONSUMER = 'results.projector';
@@ -114,6 +114,50 @@ export async function main(): Promise<void> {
     }),
   );
 
+  // Selections as of now: per department, the latest round whose minute has passed.
+  async function liveRounds(now: number) {
+    return (await db.execute(sql`select distinct on (department_id) revision, department_id as "departmentId", reason, announce_at as "announceAt"
+      from selection_rounds where announce_at <= ${new Date(now).toISOString()}::timestamptz order by department_id, revision desc`)).rows as
+      { revision: number; departmentId: string; reason: string; announceAt: string }[];
+  }
+
+  // "Am I selected?": the current selection, or that an earlier one was withdrawn and why.
+  app.get(
+    '/selections/me',
+    requireRole('candidate'),
+    h(async (req, res) => {
+      const me = req.principal!.candidateId!;
+      const now = await clock.freshNowMs();
+      const rounds = await liveRounds(now);
+      const mine = await db.select().from(selections).where(eq(selections.candidateId, me));
+      const current = mine.find((s) => rounds.some((r) => r.departmentId === s.departmentId && r.revision === s.revision));
+      if (current) return res.json({ state: 'selected', departmentId: current.departmentId, rank: current.rank, revision: current.revision });
+      const visible = await db.select().from(selectionRounds);
+      const earlier = mine.filter((s) => visible.some((r) => r.revision === s.revision && r.departmentId === s.departmentId && r.announceAt.getTime() <= now));
+      if (earlier.length) {
+        const r = rounds.find((x) => x.departmentId === earlier[earlier.length - 1].departmentId);
+        return res.json({ state: 'withdrawn', departmentId: earlier[earlier.length - 1].departmentId, revision: r?.revision ?? null, reason: r?.reason ?? null,
+          message: 'Your earlier selection was withdrawn by a corrected result. It is no longer valid.' });
+      }
+      res.json({ state: 'not_selected' });
+    }),
+  );
+
+  // A department's current selection; a department sees only its own.
+  app.get(
+    '/departments/:dept/selections',
+    requireRole('department', 'controller', 'reviewer'),
+    h(async (req, res) => {
+      const dept = req.params.dept;
+      if (req.principal!.role === 'department' && req.principal!.departmentId !== dept) throw new HttpError(403, 'another department');
+      const round = (await liveRounds(await clock.freshNowMs())).find((r) => r.departmentId === dept);
+      if (!round) return res.json({ departmentId: dept, revision: null, selected: [] });
+      const list = await db.select({ applicationNo: selections.applicationNo, rank: selections.rank }).from(selections)
+        .where(and(eq(selections.revision, round.revision), eq(selections.departmentId, dept))).orderBy(asc(selections.rank));
+      res.json({ departmentId: dept, revision: round.revision, reason: round.reason, selected: list });
+    }),
+  );
+
   // QR check from the read model. It knows only a hash of each genuine token, so it can
   // recognise a card but could not make one. Shows no name, photo or date of birth.
   app.get(
@@ -157,6 +201,8 @@ export async function main(): Promise<void> {
         marks: await d(`select norm_version || ':' || application_no || ':' || raw_q || ':' || normalised_c || ':' || rank || ':' || image_sha256 || ':' || key_version from marks`),
         publications: await d(`select revision || ':' || kind || ':' || norm_version || ':' || merit_hash || ':' || announce_at from publications`),
         cards: await d(`select card_id || ':' || version || ':' || issued || ':' || superseded || ':' || coalesce(qr_token_sha256, '') from cards`),
+        selections: await d(`select revision || ':' || department_id || ':' || application_no || ':' || rank from selections
+          union all select 'round:' || revision || ':' || department_id || ':' || selected || ':' || announce_at from selection_rounds`),
         counts: (await db.execute(sql`select (select count(*)::int from marks) as marks, (select count(*)::int from publications) as publications,
           (select count(*)::int from cards) as cards, (select count(*)::int from normalisations) as normalisations`)).rows[0],
       });
@@ -174,7 +220,7 @@ export async function main(): Promise<void> {
       const source = z.enum(['producers', 'audit']).default('producers').parse(req.query.source);
       const started = process.hrtime.bigint();
       await db.transaction(async (tx) => {
-        await tx.execute(sql`truncate table cards, keys, normalisations, mark_batches, marks, publications`);
+        await tx.execute(sql`truncate table cards, keys, normalisations, mark_batches, marks, publications, selection_rounds, selections`);
         await tx.execute(sql`delete from inbox where consumer = ${CONSUMER}`);
       });
       const applied: Record<string, number> = {};
@@ -205,6 +251,20 @@ export async function main(): Promise<void> {
     }),
   );
 
+  // Selections for invariant 8: nobody is selected twice at once, and each department's live round is its
+  // latest announced one (so a withdrawn selection is shown nowhere as valid).
+  async function selectionChecks(now: number) {
+    const rounds = await liveRounds(now);
+    const live = rounds.map((r) => sql`(${r.revision}::int, ${r.departmentId}::text)`);
+    const twice = live.length === 0 ? 0 : ((await db.execute(sql`select count(*)::int as n from (select candidate_id from selections
+      where (revision, department_id) in (${sql.join(live, sql`, `)}) group by candidate_id having count(*) > 1) x`)).rows[0] as { n: number }).n;
+    const all = await db.select().from(selectionRounds);
+    const latestPast = new Map<string, number>();
+    for (const r of all) if (r.announceAt.getTime() <= now) latestPast.set(r.departmentId, Math.max(latestPast.get(r.departmentId) ?? 0, r.revision));
+    return { selectionRounds: all.length, liveSelectionRounds: rounds.length, candidatesInTwoLiveSelections: twice,
+      liveRoundsNotLatest: rounds.filter((r) => latestPast.get(r.departmentId) !== r.revision).length };
+  }
+
   // Invariants 6 to 8 on the read model.
   app.get(
     '/admin/invariants',
@@ -229,11 +289,13 @@ export async function main(): Promise<void> {
         validCards: await n(sql`select count(*)::int as n from cards where issued and not superseded`),
         supersededCards: await n(sql`select count(*)::int as n from cards where superseded`),
         candidatesWithTwoValidCards: await n(sql`select count(*)::int as n from (select candidate_id from cards where issued and not superseded group by candidate_id having count(*) > 1) x`),
+        ...(await selectionChecks(now)),
       };
       res.json({
         invariant6: { applicable: pubs.length > 0, ok: liveButIncomplete === 0 && marksCountDiffers === 0, checks: { publications: pubs.length, liveButIncomplete, marksCountDiffers } },
         invariant7: { applicable: pubs.length > 0, ok: gapsInRevisions === 0 && meritDiffers === 0, checks: { gapsInRevisions, meritDiffers } },
-        invariant8: { applicable: inv8.validCards + inv8.supersededCards > 0, ok: inv8.candidatesWithTwoValidCards === 0, checks: inv8 },
+        invariant8: { applicable: inv8.validCards + inv8.supersededCards + inv8.selectionRounds > 0,
+          ok: inv8.candidatesWithTwoValidCards === 0 && inv8.candidatesInTwoLiveSelections === 0 && inv8.liveRoundsNotLatest === 0, checks: inv8 },
       });
     }),
   );

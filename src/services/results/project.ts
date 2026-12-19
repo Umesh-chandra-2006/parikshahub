@@ -4,11 +4,11 @@
 import { sql } from 'drizzle-orm';
 import type { Tx } from '../../lib/db.js';
 import type { Envelope } from '../../lib/envelope.js';
-import { cards, keys, markBatches, marks, normalisations, publications } from './schema.js';
+import { cards, keys, markBatches, marks, normalisations, publications, selectionRounds, selections } from './schema.js';
 
 export const PROJECTED_TYPES = {
   'admit-cards': ['cards.issued', 'cards.superseded'],
-  scoring: ['answer_key.published', 'normalisation.computed', 'marks.computed', 'result.publication.scheduled'],
+  scoring: ['answer_key.published', 'normalisation.computed', 'marks.computed', 'result.publication.scheduled', 'selections.published'],
 } as const;
 export const ALL_TYPES = [...PROJECTED_TYPES['admit-cards'], ...PROJECTED_TYPES.scoring];
 
@@ -74,6 +74,14 @@ export async function project(tx: Tx, e: Envelope): Promise<void> {
         .values({ revision: p.revision, kind: p.kind, normVersion: p.normVersion, meritHash: p.meritHash, announceAt: new Date(p.announceAt), reason: p.reason })
         .onConflictDoNothing();
       return;
+    case 'selections.published': {
+      const list = p.selected as { candidateId: string; applicationNo: string; rank: number }[];
+      if (list.length) await tx.insert(selections).values(list.map((c) => ({ revision: p.revision, departmentId: p.departmentId, ...c }))).onConflictDoNothing();
+      await tx.insert(selectionRounds)
+        .values({ revision: p.revision, departmentId: p.departmentId, normVersion: p.normVersion, announceAt: new Date(p.announceAt), reason: p.reason, selected: list.length })
+        .onConflictDoNothing();
+      return;
+    }
     default:
       return; // an event this model does not use
   }

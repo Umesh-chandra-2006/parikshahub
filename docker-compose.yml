@@ -55,10 +55,14 @@ x-notify-config: &notify-config
   SMS_VENDOR_URL: http://sms-sim:8080
   WHATSAPP_VENDOR_URL: http://whatsapp-sim:8080
   DEPARTMENT_URL: http://department-sim:8080
-  DEPARTMENTS: D01
+  # Recruiting departments (the brief has about 40; the demo has 4), each with its own webhook signing key.
+  DEPARTMENTS: D01,D02,D03,D04
   VENDOR_KEY_SMS: ${VENDOR_KEY_SMS:-dev-only-sms-key}
   VENDOR_KEY_WHATSAPP: ${VENDOR_KEY_WHATSAPP:-dev-only-whatsapp-key}
   DEPT_KEY_D01: ${DEPT_KEY_D01:-dev-only-dept-d01}
+  DEPT_KEY_D02: ${DEPT_KEY_D02:-dev-only-dept-d02}
+  DEPT_KEY_D03: ${DEPT_KEY_D03:-dev-only-dept-d03}
+  DEPT_KEY_D04: ${DEPT_KEY_D04:-dev-only-dept-d04}
 
 services:
   # ---------- data stores and broker (always start) ----------

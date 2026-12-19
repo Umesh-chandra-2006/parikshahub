@@ -22,7 +22,7 @@ import { attendance, keys, scores, sheets } from '../services/scoring/schema.js'
 import { raiseAlert } from '../lib/alerts.js';
 import { readSheetRead } from '../lib/event-versions.js';
 import { scoreSheet } from '../services/scoring/rules.js';
-import { maybeNormalise } from '../services/scoring/normalise.js';
+import { maybeNormalise, NORMALISATION_FAULT } from '../services/scoring/normalise.js';
 
 export const SHIFT_LOCK = 7400; // shared by sheet intake, exclusive while a key version is published
 
@@ -66,9 +66,13 @@ export async function main(): Promise<void> {
   // It runs outside any queue message, so it counts itself as busy while it is due or running:
   // the runner's "settled" check must not read a quiet platform in the middle of it.
   let timer: NodeJS.Timeout | undefined;
+  const faultShift = async () => {
+    const f = await redis.get(NORMALISATION_FAULT);
+    return f === null ? null : Number(f);
+  };
   const check = async () => {
     await busy(1).catch(() => {});
-    await maybeNormalise(pool, fetchMeritData)
+    await maybeNormalise(pool, fetchMeritData, { faultShift: await faultShift() })
       .then((r) => r.status === 'computed' && log.info('normalisation version computed', r))
       .catch((e) => log.error('normalisation failed, will retry', { err: String(e) }))
       .finally(() => busy(-1).catch(() => {}));
@@ -147,9 +151,17 @@ export async function main(): Promise<void> {
 
   await consume(bus, {
     queue: 'scoring-worker.compute',
-    bindings: ['scores.compute.requested'],
+    bindings: ['scores.compute.requested', 'normalisation.recompute.requested'],
     prefetch: 2,
     handler: async (e) => {
+      if (e.type === 'normalisation.recompute.requested') {
+        // A person found a published normalisation wrong and ordered a correction (scenario 14).
+        const { corrects, reason } = e.payload as { corrects: number; reason: string };
+        const r = await maybeNormalise(pool, fetchMeritData, { correct: { corrects, reason }, faultShift: await faultShift() });
+        if (r.status === 'busy') throw new Error('normalisation busy; the correction will be tried again');
+        log.info('normalisation correction', { corrects, ...r });
+        return;
+      }
       const p = e.payload as { shift: number; keyVersion: number; sheetIds: string[] };
       const [key] = await db.select().from(keys).where(and(eq(keys.shift, p.shift), eq(keys.version, p.keyVersion)));
       if (!key) throw new Error(`key ${p.shift}/${p.keyVersion} not found`);

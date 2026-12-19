@@ -134,6 +134,9 @@ jobs:
       - name: Scenario 17 (sheet.read v1 and v2 side by side; an old consumer defers what it cannot read)
         if: always() && steps.up.outcome == 'success'
         run: bash scripts/ci-step.sh scenario-17 docker compose run --rm runner scenario 17 --seed 42
+      - name: Scenario 14 (wrong normalisation corrected as revision 2; affected departments told, one down for a day)
+        if: always() && steps.up.outcome == 'success'
+        run: bash scripts/ci-step.sh scenario-14 docker compose run --rm runner scenario 14 --seed 42
       - name: Memory used by each container
         if: always()
         run: |

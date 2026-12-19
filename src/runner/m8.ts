@@ -19,7 +19,7 @@ type Mark = { candidateId: string; applicationNo: string; rawQ: number; normalis
 const meritHash = (ms: Mark[]) => sha([...ms].sort((a, b) => a.rank - b.rank).map((m) => `${m.rank}:${m.applicationNo}:${m.normalisedC}`).join(','));
 
 /** A world with sheets, revised final keys and a final result published at a minute that has passed. */
-export async function publishedWorld(ctx: Ctx, tag: string, people = 5) {
+export async function publishedWorld(ctx: Ctx, tag: string, people = 5, beforeFinalKeys?: () => Promise<void>) {
   const { seed, reviewer, log } = ctx;
   const w = await seatedWorld(ctx, people, tag);
   await ok('POST', `${urls.admitCards()}/admin/cards/release`, { token: reviewer });
@@ -30,6 +30,7 @@ export async function publishedWorld(ctx: Ctx, tag: string, people = 5) {
   await uploadAll(makeBatches(w.seats, w.centres, answers, tag));
   await waitSettled(reviewer);
   await currentNormalisation(reviewer, 'normalisation on provisional keys');
+  if (beforeFinalKeys) await beforeFinalKeys();
   await publishKeys(keys2, 'final', 'revised: 3 answers changed and 1 dropped per shift');
   await waitSettled(reviewer);
   const norm = await currentNormalisation(reviewer, 'normalisation on final keys', true);
@@ -293,6 +294,177 @@ export const s17: Scenario = {
     checks.push(check('each shape carries exactly the answers on the sheet; v2 also names the bubbles where several were marked', v2Wrong === 0 && v1Wrong === 0 && v2.length > 0,
       `${v1Wrong} v1 and ${v2Wrong} v2 events differ from the sheet; ${several.length} several-marked questions named in v2 (e.g. ${several[0] ?? 'none'})`));
     log(`  sheet.read v1 ${all.v1}, v2 ${all.v2}; v2 waited ${seen.v2} sheets for the upgraded consumer`);
+    return checks;
+  },
+};
+
+// ---------------------------------------------------------------- scenario 14
+type Selection = { departmentId: string; applicationNo: string; rank: number };
+/** The runner's own fill of departments in merit order: posts per department, in order. */
+function fill(merit: { applicationNo: string; rank: number }[], posts: [string, number][]): Map<string, Set<string>> {
+  const ranked = [...merit].sort((a, b) => a.rank - b.rank);
+  const out = new Map<string, Set<string>>();
+  let at = 0;
+  for (const [d, n] of posts) {
+    out.set(d, new Set(ranked.slice(at, at + n).map((m) => m.applicationNo)));
+    at += n;
+  }
+  return out;
+}
+const diff = (a: Set<string>, b: Set<string>) => [...a].filter((x) => !b.has(x)).sort();
+
+export const s14: Scenario = {
+  id: 14,
+  title: 'After publication one shift\'s normalisation is found wrong; a corrected revision is published, ranks change, and every affected department is notified, one of them down for a day',
+  defaultScale: 3_000,
+  scaleUnit: 'candidates with sheets',
+  needs: ['applications', 'payments', 'allocation', 'admitCards', 'scanning', 'hub', 'scoring', 'results', 'notifications', 'departmentSim'],
+  async run(ctx) {
+    const { reviewer, log } = ctx;
+    const checks: StepCheck[] = [];
+    const BAD_SHIFT = 1;
+    const POSTS: [string, number][] = [['D01', 150], ['D02', 150], ['D03', 150], ['D04', 150]];
+    const dept = (path: string, init: Parameters<typeof ok>[2] = {}) => ok(init.body ? 'POST' : 'GET', `${urls.departmentSim()}${path}`, { headers: control(), ...init });
+    // The fault: a units bug in the normalisation code, live when the final normalisation is computed.
+    const { w, keys2, answers, norm, revision } = await publishedWorld(ctx, 'S14', 300, async () => {
+      await ok('PUT', `${urls.scoring()}/admin/posts`, { token: reviewer, body: { departments: POSTS.map(([departmentId, posts]) => ({ departmentId, posts })) } });
+      await ok('POST', `${urls.scoring()}/admin/faults/normalisation`, { token: reviewer, body: { shift: BAD_SHIFT } });
+    });
+    const v1 = norm.version as number;
+    const marksOf = (v: number) => pages<Mark & { shift: number }>((o) => `${urls.scoring()}/admin/marks?normVersion=${v}&offset=${o}&limit=10000`, 'marks', reviewer);
+    const wrong = await marksOf(v1);
+    const sheets: OracleSheet[] = w.seats.map((s) => ({ candidateId: s.candidateId, applicationNo: s.applicationNo, dob: w.dob.get(s.candidateId)!, shift: s.shift, answers: answers.get(s.candidateId)! }));
+    const oracle = oracleMerit(sheets, keys2);
+    const oracleBy = new Map(oracle.map((m) => [m.candidateId, m]));
+    const before = fill(wrong, POSTS);
+    const after = fill(oracle, POSTS);
+    const affected = POSTS.map(([d]) => d).filter((d) => diff(before.get(d)!, after.get(d)!).length + diff(after.get(d)!, before.get(d)!).length > 0);
+    const unaffected = POSTS.map(([d]) => d).filter((d) => !affected.includes(d));
+    const down = affected[0];
+    log(`  the runner's oracle says departments ${affected.join(', ') || 'none'} gain or lose people when the normalisation is corrected; ${down ?? 'none'} will be down`);
+
+    // Revision 1 reached every department at its minute.
+    await waitFor('every department told of the first selection', async () => {
+      const st = await dept('/control/state');
+      return POSTS.every(([d]) => st.received[`${d}|selection:${revision}`] === 1) ? st : null;
+    }, 120_000, 500).catch(() => null);
+    const st1 = await dept('/control/state');
+    checks.push(check('every department received its first selection (signed) at the announced minute', POSTS.every(([d]) => st1.received[`${d}|selection:${revision}`] === 1),
+      POSTS.map(([d]) => `${d}:${st1.received[`${d}|selection:${revision}`] ?? 0}`).join(' ')));
+
+    // Found: recomputing from the stored raw marks shows exactly one shift disagrees.
+    const ver1 = await ok('GET', `${urls.scoring()}/admin/normalisations/${v1}/verify`, { token: reviewer });
+    const badShifts = ver1.shifts.filter((s: any) => !s.statsAgree || s.marksDiffering > 0).map((s: any) => s.shift);
+    checks.push(check('the published normalisation is found wrong: recomputed from its raw marks, exactly one shift disagrees', ver1.ok === false && badShifts.length === 1 && badShifts[0] === BAD_SHIFT,
+      `shifts disagreeing ${JSON.stringify(badShifts)}; shift ${BAD_SHIFT} stored sd ${ver1.shifts[BAD_SHIFT]?.stored.sd.toFixed(3)}, recomputed ${ver1.shifts[BAD_SHIFT]?.recomputed.sd.toFixed(3)}, ${ver1.shifts[BAD_SHIFT]?.marksDiffering} marks differ`));
+    const wrongDiffers = wrong.filter((m) => { const e = oracleBy.get(m.candidateId); return !e || e.rank !== m.rank || e.normalisedC !== m.normalisedC; }).length;
+    checks.push(check('the runner\'s independent oracle agrees the published list is wrong', wrongDiffers > 0, `${wrongDiffers} of ${wrong.length} differ from the oracle`));
+
+    // The department's endpoint goes down; the bug is fixed and a correction is ordered, with a reason.
+    if (down) await dept('/control/faults', { body: { downDepts: [down] } });
+    await ok('DELETE', `${urls.scoring()}/admin/faults/normalisation`, { token: reviewer });
+    const reason = `shift ${BAD_SHIFT + 1} standard deviation was computed in quarter-marks; corrected`;
+    await ok('POST', `${urls.scoring()}/admin/normalisations/recompute`, { token: reviewer, body: { reason } });
+    await waitSettled(reviewer);
+    const norm2 = await currentNormalisation(reviewer, 'corrected normalisation', true);
+    const v2 = norm2.version as number;
+    const ver2 = await ok('GET', `${urls.scoring()}/admin/normalisations/${v2}/verify`, { token: reviewer });
+    checks.push(check('a new normalisation version corrects the old one, says which and why, and verifies', v2 === v1 + 1 && norm2.corrects === v1 && norm2.correctionReason === reason && ver2.ok === true,
+      `version ${v2} corrects ${norm2.corrects}: "${norm2.correctionReason}"`));
+    const again = await ok('POST', `${urls.scoring()}/admin/normalisations/recompute`, { token: reviewer, body: { reason } });
+    await waitSettled(reviewer);
+    const norm3 = await currentNormalisation(reviewer, 'latest normalisation', true);
+    checks.push(check('ordering the correction twice makes no third version', norm3.version === v2, `asked to correct ${again.corrects}; latest is ${norm3.version}`));
+
+    const right = await marksOf(v2);
+    const byCand = new Map(wrong.map((m) => [m.candidateId, m]));
+    const changedOther = right.filter((m) => m.shift !== BAD_SHIFT && byCand.get(m.candidateId)?.normalisedC !== m.normalisedC).length;
+    const changedBad = right.filter((m) => m.shift === BAD_SHIFT && byCand.get(m.candidateId)?.normalisedC !== m.normalisedC).length;
+    const ranksChanged = right.filter((m) => byCand.get(m.candidateId)?.rank !== m.rank).length;
+    const oracleDiffers = right.filter((m) => { const e = oracleBy.get(m.candidateId); return !e || e.rank !== m.rank || e.normalisedC !== m.normalisedC || e.rawQ !== m.rawQ; }).length;
+    checks.push(check('only the wrong shift\'s normalised marks change, ranks change, and the corrected list equals the oracle', changedOther === 0 && changedBad > 0 && ranksChanged > 0 && oracleDiffers === 0,
+      `${changedBad} marks changed in shift ${BAD_SHIFT + 1}, ${changedOther} elsewhere; ${ranksChanged} ranks changed; ${oracleDiffers} of ${right.length} differ from the oracle`));
+
+    // Published as revision 2 at an announced minute; nobody sees it before.
+    const controller = await login('controller');
+    const nowMs = (await ok('GET', `${urls.applications()}/admin/clock`)).nowMs as number;
+    const announceAt = Math.ceil((nowMs + 10 * 60_000) / 60_000) * 60_000;
+    const pub = await ok('POST', `${urls.scoring()}/admin/publications`, { token: controller, body: { kind: 'final', announceAt: new Date(announceAt).toISOString(), reason } });
+    await waitSettled(reviewer);
+    const withdrawnPeople = w.people.filter((p) => [...before.values()].some((s) => s.has(p.applicationNo)) && ![...after.values()].some((s) => s.has(p.applicationNo)));
+    const addedPeople = w.people.filter((p) => ![...before.values()].some((s) => s.has(p.applicationNo)) && [...after.values()].some((s) => s.has(p.applicationNo)));
+    const early = await Promise.all([...withdrawnPeople, ...addedPeople].map((p) => ok('GET', `${urls.results()}/selections/me`, { token: p.token })));
+    const st2early = await dept('/control/state');
+    const earlyDept = POSTS.filter(([d]) => st2early.received[`${d}|selection:${pub.revision}`]).length;
+    checks.push(check('before the announced minute nobody sees the correction: candidates keep the old selection, no department is told',
+      early.every((e, i) => e.state === (i < withdrawnPeople.length ? 'selected' : 'not_selected')) && earlyDept === 0, `${early.length} candidates read; ${earlyDept} departments told early`));
+    await ok('POST', `${urls.applications()}/admin/clock/advance`, { token: reviewer, body: { to: new Date(announceAt).toISOString() } });
+    await waitSettled(reviewer);
+    const sum = await ok('GET', `${urls.results()}/admin/results/summary`, { token: reviewer });
+    const pubs = sum.publications as any[];
+    checks.push(check('the correction is revision 2, with its reason; revision 1 stays on record (invariant 7)', pub.revision === revision + 1 && pubs.length === 2 && pubs[1].reason === reason && pubs[1].normVersion === v2 && pubs[0].normVersion === v1,
+      pubs.map((p) => `r${p.revision} n${p.normVersion} "${p.reason}"`).join('; ')));
+
+    // Departments: the affected ones are told whom they gained and lost; the down one keeps being retried.
+    const okDepts = affected.filter((d) => d !== down);
+    await waitFor('reachable affected departments told', async () => {
+      const st = await dept('/control/state');
+      return okDepts.every((d) => st.received[`${d}|selection:${pub.revision}`] === 1) && (!down || st.refused > 0) ? st : null;
+    }, 120_000, 500).catch(() => null);
+    const bodyRight = async (d: string) => {
+      const b = (await dept(`/control/received/${d}/selection:${pub.revision}`)).body;
+      return !!b && JSON.stringify(b.added) === JSON.stringify(diff(after.get(d)!, before.get(d)!)) && JSON.stringify(b.withdrawn) === JSON.stringify(diff(before.get(d)!, after.get(d)!))
+        && b.reason === reason && b.selected.length === after.get(d)!.size && b.selected.every((s: Selection) => after.get(d)!.has(s.applicationNo));
+    };
+    const st2 = await dept('/control/state');
+    const okRight = await Promise.all(okDepts.map(bodyRight));
+    checks.push(check('each reachable affected department is told at the minute exactly whom it gained and lost, and why', affected.length > 0 && okDepts.every((d, i) => st2.received[`${d}|selection:${pub.revision}`] === 1 && okRight[i]),
+      `affected ${affected.join(',')}; reachable told ${okDepts.filter((d) => st2.received[`${d}|selection:${pub.revision}`]).join(',') || 'none'}; contents right ${okRight.filter(Boolean).length}/${okDepts.length}`));
+    checks.push(check('a department whose selection did not change is not sent a change', unaffected.every((d) => !st2.received[`${d}|selection:${pub.revision}`]),
+      unaffected.length ? `unaffected ${unaffected.join(',')}` : 'every department was affected'));
+
+    // A day passes with the department down: the notice waits and is retried, never dropped.
+    let refusedDuringDay = 0;
+    if (down) {
+      const r0 = (await dept('/control/state')).refused as number;
+      for (let h = 6; h <= 24; h += 6) {
+        await ok('POST', `${urls.applications()}/admin/clock/advance`, { token: reviewer, body: { ms: 6 * 3_600_000 } });
+        const target = (await dept('/control/state')).refused as number;
+        await waitFor(`retried after ${h} hours`, async () => ((await dept('/control/state')).refused > target ? true : null), 60_000, 250).catch(() => null);
+      }
+      refusedDuringDay = ((await dept('/control/state')).refused as number) - r0;
+      const hooks = (await ok('GET', `${urls.notifications()}/admin/webhooks`, { token: reviewer })) as any[];
+      const pending = hooks.find((x) => x.departmentId === down && x.key === `selection:${pub.revision}`);
+      checks.push(check(`while ${down} is down for a day its notice waits and is retried, never dropped`, refusedDuringDay >= 4 && pending?.status === 'pending' && pending.attempts >= 4,
+        `${refusedDuringDay} refused attempts over the day; webhook ${pending?.status}, ${pending?.attempts} attempts`));
+      await dept('/control/faults', { body: { downDepts: [] } });
+      await waitFor('the down department catches up', async () => ((await dept('/control/state')).received[`${down}|selection:${pub.revision}`] ? true : null), 120_000, 500).catch(() => null);
+      await new Promise((r) => setTimeout(r, 3000));
+      const st3 = await dept('/control/state');
+      const mine = (st3.order as { dept: string; key: string }[]).filter((o) => o.dept === down).map((o) => o.key);
+      const sel = mine.filter((k) => k.startsWith('selection:'));
+      checks.push(check(`when ${down} comes back it receives the change once, in order after what it already had, with the right contents`,
+        st3.received[`${down}|selection:${pub.revision}`] === 1 && JSON.stringify(sel) === JSON.stringify([`selection:${revision}`, `selection:${pub.revision}`]) && (await bodyRight(down)) && st3.repeats === 0 && st3.badSignature === 0,
+        `${down} received in order: ${mine.join(', ')}; repeats ${st3.repeats}; bad signatures ${st3.badSignature}`));
+    } else {
+      checks.push(check('a department down for a day catches up', false, 'no department was affected, so none could be down'));
+    }
+
+    // Everywhere else: candidates and departments read the corrected selection from the read model.
+    const now = await Promise.all([...withdrawnPeople, ...addedPeople].map((p) => ok('GET', `${urls.results()}/selections/me`, { token: p.token })));
+    const wOk = now.slice(0, withdrawnPeople.length).every((s) => s.state === 'withdrawn' && s.reason === reason);
+    const aOk = now.slice(withdrawnPeople.length).every((s) => s.state === 'selected' && s.revision === pub.revision);
+    checks.push(check('a candidate whose selection was withdrawn sees it as withdrawn, with the reason; a newly selected one sees it (invariant 8)', withdrawnPeople.length > 0 && wOk && aOk,
+      `${withdrawnPeople.length} withdrawn and ${addedPeople.length} added among the ${w.people.length} candidates with logins`));
+    const lists = await Promise.all(POSTS.map(([d]) => ok('GET', `${urls.results()}/departments/${d}/selections`, { token: reviewer })));
+    const listsOk = lists.every((l, i) => l.revision === pub.revision && l.selected.length === after.get(POSTS[i][0])!.size && l.selected.every((s: Selection) => after.get(POSTS[i][0])!.has(s.applicationNo)));
+    const d1 = await login('department');
+    const other = await call('GET', `${urls.results()}/departments/D02/selections`, { token: d1 });
+    const own = await call('GET', `${urls.results()}/departments/D01/selections`, { token: d1 });
+    checks.push(check('each department\'s list in the read model is the corrected one; a department reads only its own', listsOk && own.status === 200 && other.status === 403,
+      `lists right ${listsOk}; D01 reading D01 ${own.status}, D02 ${other.status}`));
+    const dead = await deadLetters();
+    checks.push(check('no message ended in a dead-letter queue', dead === 0, `${dead} dead letters`));
     return checks;
   },
 };

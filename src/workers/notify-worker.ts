@@ -126,7 +126,9 @@ async function webhookLoop(db: Awaited<ReturnType<typeof boot>>['db']): Promise<
   const deptUrl = env('DEPARTMENT_URL', 'http://department-sim:8080');
   for (;;) {
     const due = (
-      await db.execute(sql`select * from webhooks where status = 'pending' and next_at <= ${clock.now().toISOString()}::timestamptz order by id limit 20`)
+      // Oldest first per department: a department that was down gets its notices in the order they were made.
+      await db.execute(sql`select * from webhooks w where status = 'pending' and next_at <= ${clock.now().toISOString()}::timestamptz
+        and id = (select min(id) from webhooks x where x.department_id = w.department_id and x.status = 'pending') order by id limit 20`)
     ).rows as any[];
     for (const w of due) {
       const key = env(`DEPT_KEY_${w.department_id}`);

@@ -85,7 +85,7 @@ export async function main(): Promise<void> {
   // Events that someone must be told about.
   await consume(bus, {
     queue: 'notifications.events',
-    bindings: ['candidates.moved', 'result.publication.scheduled'],
+    bindings: ['candidates.moved', 'result.publication.scheduled', 'selections.published'],
     prefetch: 2,
     handler: async (e) => {
       const p = e.payload as any;
@@ -100,6 +100,14 @@ export async function main(): Promise<void> {
             priority: 'urgent',
             candidateIds: (p.moves as { candidateId: string }[]).map((m) => m.candidateId),
           });
+        }
+        if (e.type === 'selections.published') {
+          // The department's selection for this revision: whom it gained and lost, and why. Sent at the
+          // announced minute (nobody sees a result early), retried until the department acknowledges it.
+          await tx
+            .insert(webhooks)
+            .values({ departmentId: p.departmentId, key: `selection:${p.revision}`, body: { type: 'selections.published', ...p }, status: 'pending', nextAt: new Date(p.announceAt) })
+            .onConflictDoNothing();
         }
         if (e.type === 'result.publication.scheduled') {
           for (const d of cfg.departments) {

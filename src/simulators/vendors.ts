@@ -107,10 +107,17 @@ export async function main(): Promise<void> {
 
 function department(app: express.Express): void {
   let down = false;
+  let downDepts = new Set<string>(); // one department's endpoint down, the others up
   let received = new Map<string, number>();
+  let order: { dept: string; key: string }[] = [];
+  let bodies = new Map<string, unknown>();
+  let refused = 0;
   let badSignature = 0;
   app.post('/webhooks/:dept', (req, res) => {
-    if (down) return void res.status(503).json({ error: 'department system down' });
+    if (down || downDepts.has(req.params.dept)) {
+      refused++;
+      return void res.status(503).json({ error: 'department system down' });
+    }
     const key = process.env[`DEPT_KEY_${req.params.dept}`];
     const sig = req.header('x-signature') ?? '';
     if (!key || !/^[0-9a-f]+$/.test(sig) || !safeEqualHex(sig, hmacHex(key, JSON.stringify(req.body)))) {
@@ -119,16 +126,25 @@ function department(app: express.Express): void {
     }
     const k = `${req.params.dept}|${req.header('x-idempotency-key')}`;
     received.set(k, (received.get(k) ?? 0) + 1);
+    order.push({ dept: req.params.dept, key: String(req.header('x-idempotency-key')) });
+    bodies.set(k, req.body);
     res.json({ ok: true });
   });
-  app.get('/control/state', (_req, res) => res.json({ down, badSignature, received: Object.fromEntries(received), repeats: [...received.values()].filter((n) => n > 1).length }));
+  app.get('/control/state', (_req, res) => res.json({ down, downDepts: [...downDepts], refused, badSignature, received: Object.fromEntries(received), order, repeats: [...received.values()].filter((n) => n > 1).length }));
+  app.get('/control/received/:dept/:key', (req, res) => res.json({ body: bodies.get(`${req.params.dept}|${req.params.key}`) ?? null }));
   app.post('/control/faults', (req, res) => {
-    down = Boolean((req.body as { down?: boolean }).down);
-    res.json({ down });
+    const b = req.body as { down?: boolean; downDepts?: string[] };
+    down = Boolean(b.down);
+    downDepts = new Set(b.downDepts ?? []);
+    res.json({ down, downDepts: [...downDepts] });
   });
   app.post('/control/reset', (_req, res) => {
     down = false;
+    downDepts = new Set();
     received = new Map();
+    order = [];
+    bodies = new Map();
+    refused = 0;
     badSignature = 0;
     res.json({ ok: true });
   });

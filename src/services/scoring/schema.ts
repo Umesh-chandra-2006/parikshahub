@@ -55,11 +55,17 @@ export const scores = pgTable(
   (t) => ({ pk: primaryKey({ columns: [t.sheetId, t.keyVersion] }), byKey: index('scores_shift_key').on(t.shift, t.keyVersion) }),
 );
 
-/** A normalisation is versioned data: which key version per shift, the statistics, and a hash of its inputs. */
+/**
+ * A normalisation is versioned data: which key version per shift, the statistics, and a hash of its inputs.
+ * The same inputs give one version, unless a person orders a correction of a version found wrong
+ * (corrects names it, reason says why; scenario 14).
+ */
 export const normalisations = pgTable('normalisations', {
   version: serial('version').primaryKey(),
   keyVersions: jsonb('key_versions').$type<Record<string, number>>().notNull(),
-  inputHash: text('input_hash').notNull().unique(),
+  inputHash: text('input_hash').notNull(),
+  corrects: integer('corrects'),
+  correctionReason: text('correction_reason'),
   method: text('method').notNull(),
   sheets: integer('sheets').notNull(),
   shiftStats: jsonb('shift_stats').$type<Record<string, { n: number; mean: number; sd: number }>>().notNull(),
@@ -67,7 +73,7 @@ export const normalisations = pgTable('normalisations', {
   overallSd: doublePrecision('overall_sd').notNull(),
   meritHash: text('merit_hash').notNull(),
   computedAt: timestamp('computed_at', { withTimezone: true }).notNull(),
-});
+}, (t) => ({ inputsOnce: unique('normalisation_inputs_once').on(t.inputHash, t.corrects).nullsNotDistinct() }));
 
 /** Normalised marks and merit rank per normalisation version. Insert-only. */
 export const marks = pgTable(
@@ -163,4 +169,24 @@ export const attendance = pgTable(
     centreId: integer('centre_id').notNull(),
   },
   (t) => ({ pk: primaryKey({ columns: [t.candidateId, t.shift] }) }),
+);
+
+/** Posts per recruiting department, filled in merit order, departments in fill order (data, not code). */
+export const posts = pgTable('posts', {
+  departmentId: text('department_id').primaryKey(),
+  posts: integer('posts').notNull(),
+  fillOrder: integer('fill_order').notNull(),
+});
+
+/** Who each final publication selects for each department. A later revision replaces the earlier selection. */
+export const selections = pgTable(
+  'selections',
+  {
+    revision: integer('revision').notNull(),
+    departmentId: text('department_id').notNull(),
+    candidateId: uuid('candidate_id').notNull(),
+    applicationNo: text('application_no').notNull(),
+    rank: integer('rank').notNull(),
+  },
+  (t) => ({ pk: primaryKey({ columns: [t.revision, t.candidateId] }) }),
 );

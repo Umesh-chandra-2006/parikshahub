@@ -123,6 +123,7 @@ export async function resetWorld(reviewer: string): Promise<void> {
   await ok('DELETE', `${urls.applications()}/admin/alerts`, { token: reviewer });
   await ok('DELETE', `${urls.applications()}/admin/faults/crash`, { token: reviewer });
   await ok('DELETE', `${urls.applications()}/admin/faults/pin`, { token: reviewer });
+  if ((await running(['scoring'])).length) await ok('DELETE', `${urls.scoring()}/admin/faults/normalisation`, { token: reviewer });
   await sleep(500);
   await purge(); // anything a relay published during the reset
 }

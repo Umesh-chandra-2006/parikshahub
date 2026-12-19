@@ -22,12 +22,13 @@ import { emit } from '../../lib/outbox.js';
 import { addAdminRoutes, addFaultRoutes, resetAllowed } from '../../lib/admin.js';
 import { currentTrace } from '../../lib/trace.js';
 import { QUESTIONS } from '../../lib/omr.js';
-import { keys, marks, normalisations, objectionDecisions, objections, publications, scores, sheets } from './schema.js';
+import { keys, marks, normalisations, objectionDecisions, objections, posts, publications, scores, selections, sheets } from './schema.js';
 import { consume } from '../../lib/bus.js';
 import { firstTime } from '../../lib/outbox.js';
 import { newId } from '../../lib/trace.js';
 import { DROPPED, explainChange } from './rules.js';
-import { currentInputs, meritHashSql, PRESENT } from './normalise.js';
+import { currentInputs, meritHashSql, NORMALISATION_FAULT, PRESENT } from './normalise.js';
+import { meanSd, normalisedHundredths, type Stats } from './rules.js';
 import { rebuildMerit } from './rebuild.js';
 
 const JOB = 500;
@@ -133,10 +134,127 @@ export async function main(): Promise<void> {
           createdAt: clock.now(),
         });
         await emit(tx, makeEvent('result.publication.scheduled', 1, `publication-${r}`, 1, { revision: r, kind: b.kind, normVersion: norm.version, meritHash: norm.meritHash, announceAt: b.announceAt, reason: b.reason }));
+        if (b.kind === 'final') await select(tx, r, norm.version, b.announceAt, b.reason);
         return r;
       });
       res.status(201).json({ revision: rev, normVersion: norm.version, announceAt: b.announceAt });
     }),
+  );
+
+  // Selections: each department's posts filled in merit order, departments in fill order. Written with the
+  // publication, so a correction (a later revision) replaces the selection; each department is told
+  // whom it gained and lost, with the reason, at the announced minute (scenario 14, invariants 7 and 8).
+  type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+  async function select(tx: Tx, revision: number, normVersion: number, announceAt: string, reason: string) {
+    const depts = await tx.select().from(posts).orderBy(asc(posts.fillOrder));
+    if (depts.length === 0) return;
+    const total = depts.reduce((t, d) => t + d.posts, 0);
+    const ranked = await tx.select({ candidateId: marks.candidateId, applicationNo: marks.applicationNo, rank: marks.rank }).from(marks)
+      .where(eq(marks.normVersion, normVersion)).orderBy(asc(marks.rank)).limit(total);
+    const [prev] = (await tx.execute(sql`select max(revision)::int as r from selections where revision < ${revision}`)).rows as { r: number | null }[];
+    const before = prev?.r ? await tx.select().from(selections).where(eq(selections.revision, prev.r)) : [];
+    let at = 0;
+    for (const d of depts) {
+      const chosen = ranked.slice(at, at + d.posts).map((m) => ({ revision, departmentId: d.departmentId, candidateId: m.candidateId, applicationNo: m.applicationNo, rank: m.rank! }));
+      at += d.posts;
+      if (chosen.length) await tx.insert(selections).values(chosen);
+      const had = new Set(before.filter((s) => s.departmentId === d.departmentId).map((s) => s.applicationNo));
+      const has = new Set(chosen.map((c) => c.applicationNo));
+      await emit(tx, makeEvent('selections.published', 1, `selection-${d.departmentId}`, revision, {
+        revision, departmentId: d.departmentId, normVersion, announceAt, reason, previousRevision: prev?.r ?? null,
+        selected: chosen.map((c) => ({ candidateId: c.candidateId, applicationNo: c.applicationNo, rank: c.rank })),
+        added: [...has].filter((a) => !had.has(a)).sort(),
+        withdrawn: [...had].filter((a) => !has.has(a)).sort(),
+      }));
+    }
+  }
+
+  app.put(
+    '/admin/posts',
+    requireRole('controller', 'reviewer'),
+    h(async (req, res) => {
+      const b = z.object({ departments: z.array(z.object({ departmentId: z.string().regex(/^D\d{2}$/), posts: z.number().int().min(0).max(100_000) })).min(1).max(100) }).parse(req.body);
+      await db.transaction(async (tx) => {
+        await tx.delete(posts);
+        await tx.insert(posts).values(b.departments.map((d, i) => ({ ...d, fillOrder: i + 1 })));
+      });
+      res.json({ departments: b.departments.length, posts: b.departments.reduce((t, d) => t + d.posts, 0) });
+    }),
+  );
+
+  app.get(
+    '/admin/selections',
+    requireRole('controller', 'reviewer'),
+    h(async (req, res) => {
+      const revision = z.coerce.number().int().parse(req.query.revision);
+      res.json({ selections: await db.select().from(selections).where(eq(selections.revision, revision)).orderBy(asc(selections.rank)) });
+    }),
+  );
+
+  // Recomputes a normalisation's statistics and every normalised mark from its stored raw marks, and
+  // says per shift whether the stored ones agree: how a wrong normalisation is found (scenario 14).
+  app.get(
+    '/admin/normalisations/:version/verify',
+    requireRole('controller', 'reviewer'),
+    h(async (req, res) => {
+      const v = z.coerce.number().int().parse(req.params.version);
+      const [norm] = await db.select().from(normalisations).where(eq(normalisations.version, v));
+      if (!norm) throw new HttpError(404, 'no such normalisation');
+      const rows = await db.select({ shift: marks.shift, rawQ: marks.rawQ, normalisedC: marks.normalisedC }).from(marks).where(eq(marks.normVersion, v));
+      const per = new Map<number, Stats>();
+      const all: Stats = { n: 0, sum: 0n, sumSq: 0n };
+      for (const m of rows) {
+        const st = per.get(m.shift) ?? { n: 0, sum: 0n, sumSq: 0n };
+        for (const t of [st, all]) {
+          t.n++;
+          t.sum += BigInt(m.rawQ);
+          t.sumSq += BigInt(m.rawQ) * BigInt(m.rawQ);
+        }
+        per.set(m.shift, st);
+      }
+      const overall = meanSd(all);
+      const shifts = [...per.entries()].sort((a, b) => a[0] - b[0]).map(([shift, st]) => {
+        const recomputed = meanSd(st);
+        const stored = norm.shiftStats[String(shift)];
+        const marksDiffering = rows.filter((m) => m.shift === shift && normalisedHundredths(m.rawQ, recomputed, overall) !== m.normalisedC).length;
+        const statsAgree = Math.abs(stored.mean - recomputed.mean) < 1e-9 && Math.abs(stored.sd - recomputed.sd) < 1e-9;
+        return { shift, stored: { mean: stored.mean, sd: stored.sd }, recomputed, statsAgree, marksDiffering };
+      });
+      res.json({ version: v, marks: rows.length, ok: shifts.every((s) => s.statsAgree && s.marksDiffering === 0), shifts });
+    }),
+  );
+
+  // A person orders a correction of the latest normalisation, with a reason. The scoring-worker computes
+  // a new version from the same inputs; a correcting publication is then a new numbered revision.
+  app.post(
+    '/admin/normalisations/recompute',
+    requireRole('controller', 'reviewer'),
+    h(async (req, res) => {
+      const { reason } = z.object({ reason: z.string().min(10).max(500) }).parse(req.body);
+      const st = await status();
+      if (!st.latestNormalisation || !st.latestNormalisationIsCurrent) throw new HttpError(409, 'the latest normalisation is not current; nothing to correct yet');
+      const corrects = st.latestNormalisation.version;
+      await db.transaction((tx) => emit(tx, makeEvent('normalisation.recompute.requested', 1, String(corrects), 1, { corrects, reason })));
+      res.status(202).json({ corrects, reason });
+    }),
+  );
+
+  // The fault of scenario 14 (reviewer, demo and CI only): normalisations computed from now on get this
+  // shift's standard deviation in quarter-marks. DELETE is the bug fix.
+  app.post(
+    '/admin/faults/normalisation',
+    requireRole('reviewer'),
+    h(async (req, res) => {
+      if (!resetAllowed()) throw new HttpError(403, 'fault injection is disabled here');
+      const { shift } = z.object({ shift: z.number().int().min(0).max(2) }).parse(req.body);
+      await redis.set(NORMALISATION_FAULT, String(shift));
+      res.json({ shift });
+    }),
+  );
+  app.delete(
+    '/admin/faults/normalisation',
+    requireRole('reviewer'),
+    h(async (_req, res) => res.json({ cleared: await redis.del(NORMALISATION_FAULT) })),
   );
 
   /**

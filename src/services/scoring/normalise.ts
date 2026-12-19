@@ -32,15 +32,27 @@ export async function currentInputs(query: (q: string) => Promise<any[]>): Promi
   return { keyVersions, inputHash: `${JSON.stringify(keyVersions)}:${hash}` };
 }
 
+/**
+ * correct: a person ordered a new computation of a version found wrong (scenario 14); it is made even
+ * though the inputs have not changed, once per corrected version.
+ * faultShift: the reviewer's fault switch: this shift's standard deviation comes out in quarter-marks
+ * (4 times too large), a silent units bug, so that scenario 14 has a wrong normalisation to find.
+ */
+/** Reviewer fault switch (scenario 14): the shift whose standard deviation comes out in quarter-marks. */
+export const NORMALISATION_FAULT = 'fault:normalisation:sd-units';
+
+export type NormaliseOptions = { correct?: { corrects: number; reason: string }; faultShift?: number | null };
+
 export async function maybeNormalise(
   pool: pg.Pool,
   fetchMeritData: (ids: string[]) => Promise<{ candidateId: string; applicationNo: string; dob: string }[]>,
+  opts: NormaliseOptions = {},
 ): Promise<NormaliseResult> {
   const conn = await pool.connect();
   try {
     if (!(await conn.query('select pg_try_advisory_lock($1) as ok', [LOCK])).rows[0].ok) return { status: 'busy' };
     try {
-      return await run(conn, fetchMeritData);
+      return await run(conn, fetchMeritData, opts);
     } finally {
       await conn.query('select pg_advisory_unlock($1)', [LOCK]);
     }
@@ -49,7 +61,7 @@ export async function maybeNormalise(
   }
 }
 
-async function run(conn: pg.PoolClient, fetchMeritData: Parameters<typeof maybeNormalise>[1]): Promise<NormaliseResult> {
+async function run(conn: pg.PoolClient, fetchMeritData: Parameters<typeof maybeNormalise>[1], opts: NormaliseOptions): Promise<NormaliseResult> {
   const one = async (q: string, p: unknown[] = []) => (await conn.query(q, p)).rows[0];
   const s = await one(`with ${LATEST} select
       (select count(*)::int from sheets) as sheets,
@@ -65,7 +77,11 @@ async function run(conn: pg.PoolClient, fetchMeritData: Parameters<typeof maybeN
   if (s.unscored > 0) return { status: 'waiting', reason: `${s.unscored} sheets not scored against the latest key` };
 
   const { keyVersions, inputHash } = await currentInputs(async (q) => (await conn.query(q)).rows);
-  if ((await conn.query('select 1 from normalisations where input_hash = $1', [inputHash])).rowCount) return { status: 'unchanged' };
+  if (opts.correct) {
+    const latest = (await conn.query('select version, input_hash from normalisations order by version desc limit 1')).rows[0];
+    if (!latest || latest.version !== opts.correct.corrects || latest.input_hash !== inputHash) return { status: 'waiting', reason: `version ${opts.correct.corrects} is not the latest current normalisation` };
+    if ((await conn.query('select 1 from normalisations where corrects = $1', [opts.correct.corrects])).rowCount) return { status: 'unchanged' };
+  } else if ((await conn.query('select 1 from normalisations where input_hash = $1', [inputHash])).rowCount) return { status: 'unchanged' };
 
   // Merit ties need date of birth; fetch it once per candidate from applications.
   for (;;) {
@@ -92,10 +108,12 @@ async function run(conn: pg.PoolClient, fetchMeritData: Parameters<typeof maybeN
       all.sumSq += st.sumSq;
     }
     const overall = meanSd(all);
+    const bad = opts.faultShift === null || opts.faultShift === undefined ? undefined : shiftStats[String(opts.faultShift)];
+    if (bad) bad.sd *= 4; // the injected units bug: nothing records it
     const { version } = await one(
-      `insert into normalisations (key_versions, input_hash, method, sheets, shift_stats, overall_mean, overall_sd, merit_hash, computed_at)
-       values ($1, $2, 'brief-2026: (raw - shift mean) / shift sd * overall sd + overall mean, 2 dp', $3, $4, $5, $6, '', $7) returning version`,
-      [JSON.stringify(keyVersions), inputHash, all.n, JSON.stringify(shiftStats), overall.mean, overall.sd, clock.now()],
+      `insert into normalisations (key_versions, input_hash, method, sheets, shift_stats, overall_mean, overall_sd, merit_hash, computed_at, corrects, correction_reason)
+       values ($1, $2, 'brief-2026: (raw - shift mean) / shift sd * overall sd + overall mean, 2 dp', $3, $4, $5, $6, '', $7, $8, $9) returning version`,
+      [JSON.stringify(keyVersions), inputHash, all.n, JSON.stringify(shiftStats), overall.mean, overall.sd, clock.now(), opts.correct?.corrects ?? null, opts.correct?.reason ?? null],
     );
 
     // Stream the scored sheets, compute normalised marks, write them in batches.
@@ -120,7 +138,8 @@ async function run(conn: pg.PoolClient, fetchMeritData: Parameters<typeof maybeN
     const { merit } = await one(meritHashSql, [version]);
     await conn.query('update normalisations set merit_hash = $1 where version = $2', [merit, version]);
     const batches = Math.ceil(all.n / MARKS_BATCH);
-    const ev = makeEvent('normalisation.computed', 1, String(version), 1, { normVersion: version, keyVersions, sheets: all.n, meritHash: merit, overall, shiftStats, markBatches: batches });
+    const ev = makeEvent('normalisation.computed', 1, String(version), 1, { normVersion: version, keyVersions, sheets: all.n, meritHash: merit, overall, shiftStats, markBatches: batches,
+      ...(opts.correct ? { corrects: opts.correct.corrects, correctionReason: opts.correct.reason } : {}) });
     await conn.query('insert into outbox (event_id, type, envelope) values ($1, $2, $3)', [ev.eventId, ev.type, JSON.stringify(ev)]);
     // Every candidate's mark, rank and its trace, for the results read model:
     // batch events of 1,000 built inside Postgres in this same transaction (like seats.allocated).

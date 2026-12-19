@@ -81,3 +81,33 @@ export const publications = pgTable('publications', {
   announceAt: timestamp('announce_at', { withTimezone: true }).notNull(),
   reason: text('reason').notNull(),
 });
+
+/**
+ * Department selections from selections.published, one round per (revision, department). The selection a
+ * department and candidate see is the latest round whose announced minute has passed; anyone in an
+ * earlier round but not that one shows as withdrawn, with the round's reason (invariant 8).
+ */
+export const selectionRounds = pgTable(
+  'selection_rounds',
+  {
+    revision: integer('revision').notNull(),
+    departmentId: text('department_id').notNull(),
+    normVersion: integer('norm_version').notNull(),
+    announceAt: timestamp('announce_at', { withTimezone: true }).notNull(),
+    reason: text('reason').notNull(),
+    selected: integer('selected').notNull(),
+  },
+  (t) => ({ pk: primaryKey({ columns: [t.revision, t.departmentId] }) }),
+);
+
+export const selections = pgTable(
+  'selections',
+  {
+    revision: integer('revision').notNull(),
+    departmentId: text('department_id').notNull(),
+    candidateId: uuid('candidate_id').notNull(),
+    applicationNo: text('application_no').notNull(),
+    rank: integer('rank').notNull(),
+  },
+  (t) => ({ pk: primaryKey({ columns: [t.revision, t.candidateId] }), byCandidate: index('selections_candidate').on(t.candidateId) }),
+);
