@@ -1,0 +1,53 @@
+# CLAUDE.md: rules for working in this repository
+
+Read this, `docs/build/` and `git log` before changing anything. The assessment brief (kept outside the repo) is the source of truth; `docs/build/PLAN.md` is the plan.
+
+## Architecture rules
+
+- Services own their data. Each has its own Postgres database and role. **No service reads another service's database.** They talk only through RabbitMQ events and public HTTP APIs.
+- **Outbox:** a state change and its event are saved in one transaction. A relay publishes afterwards.
+- **Inbox:** consumers record the event ID in the same transaction as the effect. Consumers are idempotent.
+- Events use the versioned envelope `eventId, type, version, aggregateId, aggregateVersion, traceId, causationId, occurredAt, payload`. Consumers accept old and new versions.
+- Retries use back-off queues, then a dead-letter queue that raises an alert. Urgent and bulk work use separate queues.
+- Business logic reads the **controllable clock**, never `Date.now()`.
+- Files (sheet images, admit cards, photos) live in S3-compatible storage, never in Postgres.
+- Answer keys and normalisation are versioned data, not code.
+- Every request, job and event carries a `traceId`.
+
+## The 10 invariants (checked after every scenario)
+
+1. No applicant is charged the fee more than once; an upheld objection is refunded exactly once.
+2. No centre and shift is allocated more candidates than it has seats.
+3. Each candidate holds exactly one seat; re-running allocation on the same data gives the same result.
+4. No answer sheet is lost or scored twice, however often it is uploaded.
+5. Every mark traces to its sheet image, answer key version and normalisation version.
+6. Results publish only when every sheet is scored against the final key; nobody sees a result before the announced minute.
+7. A published result never changes silently; each correction is a numbered revision with a reason.
+8. A replaced or withdrawn admit card or selection shows as invalid everywhere, including its QR code.
+9. Every candidate is notified through at least one channel; nobody gets the same notification twice on one channel.
+10. No one sees another candidate's personal details, photo or answer sheet.
+
+## Commands (planned; update when they exist)
+
+```
+docker compose up
+docker compose run --rm runner test
+docker compose run --rm runner scenario <n|all> --seed <seed> [--scale <n>]
+docker compose run --rm runner load
+```
+
+## Working rules
+
+- For each module: write the scenario test first and confirm it fails for the right reason; build until it passes; re-run it plus all earlier scenarios, checking all 10 invariants; commit in small steps, push, check GitHub Actions; update README, `docs/openapi.yaml`, `docs/events.md`; then CHECKPOINT.
+- **CHECKPOINT** after every module and every newly passing scenario: update and push CLAUDE.md, `docs/build/PLAN.md`, `docs/build/TASKS.md`, `docs/build/PROGRESS.md`, `docs/build/NEXT_PROMPT.md`.
+- Never weaken, skip, hard-code or fake a test. A failure is reported as a failure.
+- Faults are real: kill real workers, send real duplicate callbacks.
+- Documents contain only measured numbers, with the scale used.
+- Unclear decision: take the safer option, record it in `docs/solution.md`, continue.
+- Missing credential or access: build around it, list it under "Blocked" in PROGRESS.md, continue.
+- Stuck 30 minutes on one problem: record it, leave its test failing, move to independent work.
+- Never spend money, delete data outside this project, or weaken security to get past a blocker.
+- Main must always run. Keep code simple enough to explain and change live.
+- Stack: React with Vite, Node.js, Express, TypeScript, PostgreSQL with Drizzle, Redis, RabbitMQ, S3-compatible storage. Justify any other dependency in `docs/solution.md`.
+- The repo is public: no secrets, no personal data, never commit the brief PDF.
+- Tag a level only when all its scenarios pass.

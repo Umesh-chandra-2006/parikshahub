@@ -1,0 +1,24 @@
+# Private inputs: never commit
+*.pdf
+!docs/solution.pdf
+/PLAN.md
+
+# Node / build
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Env and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local tooling
+.claude/settings.local.json
+.DS_Store
+Thumbs.db
+*.log
