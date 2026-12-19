@@ -2,7 +2,7 @@
 
 A platform that takes a state recruitment exam from application to final selection: fees, centre allocation, admit cards, answer-sheet scanning, scoring, answer-key objections, result publication and notifications. It is built to keep ten invariants true through retries, crashes, duplicates and reordering.
 
-> **Status: Phase 1 (modules M0 to M2) built and passing:** applications, payments with a gateway simulator, and allocation. Scenario 1 and scenario 2 (at 9 lakh) pass in CI from a clean clone. Later modules are not built yet. [docs/build/PROGRESS.md](docs/build/PROGRESS.md) records what is proven by a passing test, with the commit, scale and seed.
+> **Status: Minimum level (modules M0 to M5) built.** Applications, payments, allocation, admit cards, scanning and scoring, with their workers and simulators, and a plain web front end. [docs/build/PROGRESS.md](docs/build/PROGRESS.md) records which scenarios pass, with the commit, scale and seed of the run that proved it.
 
 ## Quick start
 
@@ -12,12 +12,17 @@ You need only a container runtime (Docker with Compose v2).
 git clone https://github.com/Umesh-chandra-2006/parikshahub
 cd parikshahub
 docker compose up -d --wait                          # the whole platform: services, workers, broker, stores, simulators
-docker compose run --rm runner seed-demo             # demo data: 9,000 applicants, centres, an allocation
+docker compose run --rm runner seed-demo             # demo data: 9,000 candidates, allocation, admit cards, scored sheets, a provisional result
 docker compose run --rm runner test                  # unit and property tests
 docker compose run --rm runner scenario 1 --seed 42  # one scenario, repeatable from its seed
 docker compose run --rm runner scenario 2 --seed 42 --scale 9000   # smaller than the default 9 lakh
+docker compose run --rm runner scenario 4 --seed 42  # admit cards with a card-worker killed halfway (20,000 cards)
 docker compose run --rm runner scenario all
 ```
+
+Open http://localhost:8080 for the web front end (candidate, staff and control room screens).
+
+Built scenarios: 1, 2, 4, 7 and 10. Default scales: scenario 1, 20 applicants paying at once; 2, 900,000 applicants; 4, 20,000 admit cards; 7, 2,000 sheets; 10, 3,000 candidates. Use `--scale` to change them.
 
 Each scenario **resets the platform to a clean world**, seeds it from the seed, acts through the public APIs, injects its faults, waits until every queue and outbox is empty, then checks all 10 invariants. An invariant whose module is not built yet prints `N/A`, never `PASS`. The runner exits non-zero on any failure.
 
@@ -30,6 +35,9 @@ The committed `.env` sets `COMPOSE_PROFILES=all`, so a plain `docker compose up`
 ```bash
 COMPOSE_PROFILES=m1 docker compose up -d      # applications, payments, reconciler, gateway simulator
 COMPOSE_PROFILES=m2 docker compose up -d      # m1 plus allocation and its worker
+COMPOSE_PROFILES=m3 docker compose up -d      # m2 plus admit-cards and card-worker
+COMPOSE_PROFILES=m4 docker compose up -d      # scanning, scan-worker and the hub simulator
+COMPOSE_PROFILES=m5 docker compose up -d      # everything except the web front end
 ```
 
 In PowerShell: `$env:COMPOSE_PROFILES='m1'; docker compose up -d`.
@@ -37,39 +45,52 @@ In PowerShell: `$env:COMPOSE_PROFILES='m1'; docker compose up -d`.
 ### Scaling, stopping and killing a component
 
 ```bash
-docker compose up -d --scale payment-reconciler=3 --scale allocation-worker=2
+docker compose up -d --scale card-worker=4 --scale scan-worker=2 --scale payment-reconciler=3
 docker compose kill allocation-worker      # a real SIGKILL; the run is redelivered and finishes elsewhere
 docker compose restart payments
 ```
 
+`card-worker` runs two copies by default. Every worker can be scaled the same way; consumers share their queue, and each job is safe to redeliver. The control room (log in as `reviewer`) can also arm a crash switch that makes a worker SIGKILL itself after N more jobs, which is how scenario 4 kills a card-worker halfway.
+
 ### Memory
 
-Every container has a memory limit, and the full stack is sized to fit a 3.6 GB Docker host. The limits add up to about 2.8 GB.
+Every container has a memory limit. The limits are caps, not use: they add up to about 4.7 GB across 19 containers, more than the owner's 3.6 GB Docker host, because not every container peaks at once. To run less, start one module with a profile (above).
 
-Measured with `docker stats` right after the 9-lakh allocation scenario in CI: about **580 MiB in use at rest**. That breaks down as Postgres 173 MiB, RabbitMQ 161 MiB, MinIO 62 MiB, Redis 4 MiB, and each Node process 22 to 34 MiB. Peak use during a run has not been measured yet.
+Measured with `docker stats` in CI:
+- After the quick scenarios (1, 4, 7, 10), at commit 282b37a: about **990 MiB in use** across 19 containers. RabbitMQ 169 MiB, Postgres 148 MiB, MinIO 86 MiB, Redis 4 MiB, and each Node process 20 to 53 MiB.
+- After the 9-lakh allocation, at commit 0c9c23c (before M3 to M5 existed): about 580 MiB across 12 containers.
+
+Peak use during a run has not been measured yet.
 
 ## Demo logins
 
 | Role | Username | Password |
 |---|---|---|
-| Controller of examinations | `controller` | value of `DEMO_PASSWORD` (local default `dev-only-demo`) |
+| Controller of examinations | `controller` | value of `DEMO_PASSWORD`: `dev-only-demo` locally, `pariksha-demo-2026` on the live site |
 | Finance | `finance` | same |
 | Scan reviewer | `scan-reviewer` | same |
 | Subject expert | `subject-expert` | same |
 | Helpdesk | `helpdesk` | same |
 | Department | `department` | same |
 | Reviewer (clock, resets, faults) | `reviewer` | same |
-| Candidate | their application number | the password they registered with |
+| Candidate | their application number | the password they registered with. Demo data: `SSRB260000001` with the demo password |
 
 The demo password is public, so the reviewer role is the only one allowed to move the clock, reset data, or switch faults on.
 
 ## Ports (local)
 
-applications 8081, payments 8082, allocation 8083, gateway simulator 8090, RabbitMQ management 15672, MinIO console 9001.
+web 8080, applications 8081, payments 8082, allocation 8083, admit-cards 8084, scanning 8085, scoring 8086, gateway simulator 8090, hub simulator 8091, RabbitMQ management 15672, MinIO console 9001.
 
-## Live URL and video
+## Deployment and live URL
 
-The platform runs on the owner's own machine. There is no cloud server. The public URL and video link will be added here.
+The platform runs on the owner's own machine; there is no cloud server. One script builds and starts everything with fresh random secrets (`APP_ENV=demo`, so no service starts with a dev-only key), opens a free Cloudflare quick tunnel to the web front end, and loads the demo data:
+
+```bash
+bash scripts/deploy-local.sh            # start, or restart, and print the public URL
+bash scripts/deploy-local.sh --stop
+```
+
+On the live site every role's password is `pariksha-demo-2026`, and the demo candidate is `SSRB260000001`. The live URL and the video link will be added here.
 
 ## Documents
 

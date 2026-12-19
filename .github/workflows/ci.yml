@@ -43,6 +43,15 @@ jobs:
       - name: Unit and property tests inside the image
         if: always() && steps.up.outcome == 'success'
         run: bash scripts/ci-step.sh unit-in-image docker compose run --rm runner test
+      - name: Demo data (seed-demo, 3,000 candidates) and the web front end
+        if: always() && steps.up.outcome == 'success'
+        run: |
+          bash scripts/ci-step.sh seed-demo docker compose run --rm runner seed-demo --scale 3000
+          curl -fsS http://localhost:8080/ | grep -q '<div id="root">'
+          token=$(curl -fsS -X POST http://localhost:8080/api/applications/auth/login -H 'content-type: application/json' \
+            -d '{"username":"SSRB260000001","password":"dev-only-demo"}' | sed 's/.*"token":"\([^"]*\)".*/\1/')
+          curl -fsS http://localhost:8080/api/admit-cards/cards/me -H "authorization: Bearer $token" | tee card.json
+          echo "::notice title=web front end::$(cat card.json)"
       - name: Scenario 1 (payments)
         if: always() && steps.up.outcome == 'success'
         run: bash scripts/ci-step.sh scenario-1 docker compose run --rm runner scenario 1 --seed 42

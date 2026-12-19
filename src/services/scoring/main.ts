@@ -227,6 +227,7 @@ export async function main(): Promise<void> {
         twoSheetsOneCandidateShift: await n(sql`select count(*)::int as n from (select 1 from sheets group by candidate_id, shift having count(*) > 1) x`),
       };
       const inv5 = {
+        scores: await n(sql`select count(*)::int as n from scores`),
         scoresWithoutImageTrace: await n(sql`select count(*)::int as n from scores sc left join sheets s on s.sheet_id = sc.sheet_id
           where sc.image_key = '' or sc.sha256 = '' or s.sheet_id is null or s.sha256 <> sc.sha256`),
         scoresWithUnknownKeyVersion: await n(sql`select count(*)::int as n from scores sc where not exists (select 1 from keys k where k.shift = sc.shift and k.version = sc.key_version)`),
@@ -256,7 +257,7 @@ export async function main(): Promise<void> {
       const zero = (o: Record<string, number>, skip: string[] = []) => Object.entries(o).every(([k, v]) => skip.includes(k) || v === 0);
       res.json({
         invariant4: { ok: zero(inv4, ['sheetsKnown']), checks: inv4 },
-        invariant5: { ok: zero(inv5), checks: inv5 },
+        invariant5: { ok: zero(inv5, ['scores']), checks: inv5 },
         invariant6: { applicable: pubs.length > 0, ok: zero(inv6, ['publications']), checks: inv6 },
         invariant7: { applicable: pubs.length > 0, ok: zero(inv7), checks: inv7 },
       });

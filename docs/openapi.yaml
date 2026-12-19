@@ -1,11 +1,13 @@
 openapi: 3.0.3
 info:
   title: ParikshaHub
-  version: 0.2.0
+  version: 0.3.0
   description: |
-    Public, staff and admin endpoints for modules M0 to M2. Each service listens on
+    Public, staff and admin endpoints for modules M0 to M5. Each service listens on
     its own port (local defaults: applications 8081, payments 8082, allocation 8083,
-    gateway simulator 8090). Every response carries `x-trace-id`; send your own
+    admit-cards 8084, scanning 8085, scoring 8086, gateway simulator 8090, hub
+    simulator 8091). The web front end on 8080 forwards /api/<service>/<path> to
+    each service unchanged, so the same paths work through the public URL. Every response carries `x-trace-id`; send your own
     `x-trace-id` header to follow a request across services.
     Admin routes need a staff token from `POST /auth/login`. Clock, reset and fault
     controls are reviewer-only.
@@ -16,6 +18,12 @@ servers:
     description: payments
   - url: http://localhost:8083
     description: allocation
+  - url: http://localhost:8084
+    description: admit-cards
+  - url: http://localhost:8085
+    description: scanning
+  - url: http://localhost:8086
+    description: scoring
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer }
@@ -137,6 +145,201 @@ paths:
       security: [{ bearer: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses: { '200': { description: run } }
+
+  /candidates/me/photo:
+    put:
+      summary: "[applications] Upload or replace my photo (PNG or JPEG, up to 2 MB). Emits candidate.photo.changed."
+      security: [{ bearer: [] }]
+      requestBody: { content: { image/png: { schema: { type: string, format: binary } }, image/jpeg: { schema: { type: string, format: binary } } } }
+      responses: { '200': { description: 'photoVersion' }, '400': { description: not a PNG or JPEG } }
+
+  /internal/card-details:
+    post:
+      summary: "[applications] Internal (service token): name, application number and photo for up to 500 candidates, for card-worker"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: 'candidates: [candidateId, applicationNo, name, photoVersion, photo (base64 or null)]' }, '403': { description: not a service } }
+
+  /internal/merit-data:
+    post:
+      summary: "[applications] Internal (service token): application number and date of birth for up to 5,000 candidates, for merit tie-breaks"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: 'candidates: [candidateId, applicationNo, dob]' } }
+
+  /admin/allocation/seats:
+    get:
+      summary: "[allocation] Seats of the published run, in application-number order (controller, reviewer)"
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+        - { name: limit, in: query, schema: { type: integer, default: 1000, maximum: 10000 } }
+      responses: { '200': { description: 'runId, seats: [candidateId, applicationNo, centreId, shift, seatNo]' }, '409': { description: no published run } }
+
+  /cards/me:
+    get:
+      summary: "[admit-cards] Where is my admit card: no_seat, not_released, queued (with cards ahead), or ready"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: status } }
+
+  /cards/me/pdf:
+    get:
+      summary: "[admit-cards] Download my current admit card"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: PDF, content: { application/pdf: {} } }, '404': { description: not ready yet } }
+
+  /verify/{token}:
+    get:
+      summary: "[admit-cards] Public QR check. The token is a signed card ID and version; validity is looked up live, so a replaced card fails."
+      parameters: [{ name: token, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: 'valid true with applicationNo, centreCode, shift, seatNo, cardVersion; or valid false with a reason. Never a name, photo or date of birth.' } }
+
+  /admin/cards/release:
+    post:
+      summary: "[admit-cards] Release admit cards: every seat holder gets a card through the bulk queue (controller, reviewer)"
+      security: [{ bearer: [] }]
+      responses: { '202': { description: 'releaseId, cardsToCreate' } }
+
+  /admin/cards/progress:
+    get:
+      summary: "[admit-cards] Counts: seat holders, generated, pending bulk, pending urgent, superseded (controller, reviewer, helpdesk)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: counts } }
+
+  /admin/cards/{candidateId}:
+    get:
+      summary: "[admit-cards] Every version of one candidate's card and its status (controller, reviewer, helpdesk). QR tokens are shown to the reviewer only."
+      security: [{ bearer: [] }]
+      parameters: [{ name: candidateId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: 'status and versions' } }
+
+  /admin/cards/{candidateId}/reissue:
+    post:
+      summary: "[admit-cards] Reissue one card now through the urgent queue; the old version is invalid at once (controller, reviewer)"
+      security: [{ bearer: [] }]
+      parameters: [{ name: candidateId, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string } } } } } }
+      responses: { '202': { description: reissued }, '409': { description: no seat } }
+
+  /hub/batches:
+    post:
+      summary: "[scanning] A hub opens a batch (or reopens it). Returns the positions already received, so a broken upload resumes."
+      parameters:
+        - { name: x-hub-id, in: header, required: true, schema: { type: string } }
+        - { name: x-hub-key, in: header, required: true, schema: { type: string }, description: hex HMAC-SHA256 of the hub ID under the board's hub key }
+      requestBody: { content: { application/json: { schema: { type: object, required: [batchId, shift, centreId, expected], properties: { batchId: { type: string }, shift: { type: integer }, centreId: { type: integer }, expected: { type: integer } } } } } }
+      responses: { '200': { description: 'batch with receivedSeqs' }, '401': { description: unknown hub }, '409': { description: same ID with different details } }
+
+  /hub/batches/{batchId}:
+    get:
+      summary: "[scanning] What scanning holds for this hub's batch (same hub headers)"
+      parameters: [{ name: batchId, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: 'batch with receivedSeqs' }, '404': { description: no such batch } }
+
+  /hub/batches/{batchId}/sheets/{seq}:
+    put:
+      summary: "[scanning] Upload one sheet image. Safe to repeat. Headers: hub headers, x-candidate-id, x-content-sha256."
+      parameters:
+        - { name: batchId, in: path, required: true, schema: { type: string } }
+        - { name: seq, in: path, required: true, schema: { type: integer } }
+        - { name: x-candidate-id, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: x-content-sha256, in: header, required: true, schema: { type: string }, description: hex SHA-256 of the body; a mismatch (cut-off upload) is refused }
+      requestBody: { content: { image/png: { schema: { type: string, format: binary } } } }
+      responses:
+        '201': { description: 'outcome new: a sheet was created' }
+        '200': { description: 'outcome already_received (this position), duplicate (same image held for this candidate and shift), or conflict (a different image, kept for review)' }
+        '400': { description: hash mismatch or position outside the batch }
+        '409': { description: a different image was already received at this position }
+
+  /hub/batches/{batchId}/complete:
+    post:
+      summary: "[scanning] Close a batch once every position is received"
+      parameters: [{ name: batchId, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: complete }, '409': { description: 'incomplete: lists missing positions' } }
+
+  /sheets/me/{shift}/image:
+    get:
+      summary: "[scanning] My own answer sheet image"
+      security: [{ bearer: [] }]
+      parameters: [{ name: shift, in: path, required: true, schema: { type: integer } }]
+      responses: { '200': { description: PNG, content: { image/png: {} } }, '404': { description: no sheet } }
+
+  /admin/scanning/stats:
+    get:
+      summary: "[scanning] Sheets by status, uploads by outcome, batches by status, open conflicts (reviewer, controller, scan reviewer)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: counts } }
+
+  /admin/sheets:
+    get:
+      summary: "[scanning] Sheet records (no images), filter by candidateId or status (reviewer, scan reviewer)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: sheets } }
+
+  /keys:
+    get:
+      summary: "[scoring] Every published key version (public)"
+      responses: { '200': { description: 'keys: shift, version, kind, items[150], reason' } }
+
+  /admin/keys:
+    post:
+      summary: "[scoring] Publish a key version for a shift; its re-score jobs are written in the same transaction (subject expert, reviewer)"
+      security: [{ bearer: [] }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [shift, kind, items, reason]
+              properties:
+                shift: { type: integer, minimum: 0, maximum: 2 }
+                kind: { type: string, enum: [provisional, final] }
+                items: { type: array, minItems: 150, maxItems: 150, items: { type: string, description: 'accepted letters (A, or AC for two correct answers), or # for a dropped question' } }
+                reason: { type: string }
+      responses: { '201': { description: 'version, rescoreJobs' } }
+
+  /admin/scoring/status:
+    get:
+      summary: "[scoring] Where the key, re-score, normalise, publish process is: per shift latest key, sheets, unread, scored; latest normalisation; publications"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: status } }
+
+  /admin/publications:
+    post:
+      summary: "[scoring] Schedule a result publication at an announced minute (controller, reviewer). Refused unless every sheet is scored against the latest keys and normalised; final needs final keys for every shift."
+      security: [{ bearer: [] }]
+      requestBody: { content: { application/json: { schema: { type: object, required: [kind, announceAt, reason], properties: { kind: { type: string, enum: [provisional, final] }, announceAt: { type: string, format: date-time }, reason: { type: string } } } } } }
+      responses: { '201': { description: 'revision, normVersion' }, '409': { description: not complete or not current } }
+
+  /scores/me:
+    get:
+      summary: "[scoring] My results from every publication whose announced minute has passed, with the trace and the reason for each change from the previous one"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: 'publications: revision, kind, result (raw, normalised, rank, trace), changesFromPrevious (questions with old and new key and why, raw and normalised change)' } }
+
+  /admin/scores:
+    get:
+      summary: "[scoring] Scores for a shift and key version (reviewer)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: scores } }
+
+  /admin/marks:
+    get:
+      summary: "[scoring] Normalised marks and ranks of a normalisation version (reviewer)"
+      security: [{ bearer: [] }]
+      responses: { '200': { description: marks } }
+
+  /admin/faults/crash:
+    post:
+      summary: "[admit-cards, scanning, scoring] Arm a crash switch: the named worker SIGKILLs itself after N more jobs (reviewer, demo and CI only)"
+      security: [{ bearer: [] }]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { component: { type: string }, afterJobs: { type: integer } } } } } }
+      responses: { '200': { description: 'armedJobsLeft, fired' } }
+
+  /admin/faults/crash/{component}:
+    get:
+      summary: "[admit-cards, scanning, scoring] How often a crash switch has fired (reviewer)"
+      security: [{ bearer: [] }]
+      parameters: [{ name: component, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: 'armedJobsLeft, fired' } }
 
   /admin/stats:
     get:

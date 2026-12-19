@@ -5,3 +5,5 @@ dist
 PLAN.md
 docs
 .env.*
+web/dist
+web/node_modules

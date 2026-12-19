@@ -54,6 +54,7 @@ export async function checkInvariants(reviewer: string): Promise<Check[]> {
 
   // 4: scanning holds every upload as one sheet; scoring knows every sheet and never scores one twice against a key.
   if (!scan) out.push(notBuilt(4, 'scanning not running'));
+  else if (scan.checks.uploads === 0 && (!score || score.invariant4.checks.sheetsKnown === 0)) out.push({ n: 4, name: NAMES[3], status: 'N/A', detail: 'no sheets uploaded in this scenario' });
   else {
     const crossOk = !score || score.invariant4.checks.sheetsKnown === scan.checks.sheets;
     const pass = scan.ok && (!score || score.invariant4.ok) && crossOk;
@@ -66,6 +67,7 @@ export async function checkInvariants(reviewer: string): Promise<Check[]> {
   }
   // 5: every score and mark traces to its image hash, key version and normalisation version.
   if (!score) out.push(notBuilt(5, 'scoring not running'));
+  else if (score.invariant5.checks.scores === 0) out.push({ n: 5, name: NAMES[4], status: 'N/A', detail: 'no marks in this scenario' });
   else out.push({ n: 5, name: NAMES[4], status: score.invariant5.ok ? 'PASS' : 'FAIL', detail: JSON.stringify(score.invariant5.checks) });
   // 6 and 7: over every publication (scoring side; the results read model comes in M6).
   for (const [n, k] of [[6, 'invariant6'], [7, 'invariant7']] as const) {

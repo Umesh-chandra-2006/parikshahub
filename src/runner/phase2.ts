@@ -412,3 +412,39 @@ export const s10: Scenario = {
     return checks;
   },
 };
+
+// ---------------------------------------------------------------- demo data
+/**
+ * Demo data for the live site: one candidate with a known login (the first
+ * application number, the published demo password), n - 1 generated
+ * applicants, a published allocation, admit cards, scanned sheets on
+ * provisional keys and a provisional result announced a minute later.
+ */
+export async function seedDemo(reviewer: string, n: number, log: (s: string) => void, password: string): Promise<void> {
+  const seed = 1;
+  const demo = await ok('POST', `${urls.applications()}/applications`, {
+    body: { name: 'Demo Candidate', dob: '2000-02-29', phone: '9000000001', prefs: [1, 2, 3], feeWaiver: true, password },
+  });
+  await ok('PUT', `${urls.applications()}/candidates/me/photo`, { token: demo.token, raw: photo(seed), headers: { 'content-type': 'image/png' } });
+  await seedWorld(reviewer, seed, n - 1, log, 1);
+  await publishAllocation(reviewer, log);
+  await waitSettled(reviewer);
+  await ok('POST', `${urls.admitCards()}/admin/cards/release`, { token: reviewer });
+  const seats = await allSeats(reviewer);
+  const world = makeCentres(seed, n - 1);
+  const keys = { 0: makeKey(seed, 0), 1: makeKey(seed, 1), 2: makeKey(seed, 2) } as Record<number, string[]>;
+  const expert = await login('subject-expert');
+  for (const shift of [0, 1, 2]) {
+    await ok('POST', `${urls.scoring()}/admin/keys`, { token: expert, body: { shift, kind: 'provisional', items: keys[shift], reason: 'provisional key (demo)' } });
+  }
+  const answers = new Map(seats.map((s, i) => [s.candidateId, answersFor(seed, i, keys[s.shift])]));
+  await uploadAll(makeBatches(seats, world.centres, answers, 'DEMO'));
+  await waitSettled(reviewer, 1_800_000);
+  await waitFor('demo normalisation', async () => (await ok('GET', `${urls.scoring()}/admin/scoring/status`, { token: reviewer })).latestNormalisationIsCurrent, 600_000, 2000);
+  const now = (await ok('GET', `${urls.scoring()}/admin/clock`)).nowMs as number;
+  await ok('POST', `${urls.scoring()}/admin/publications`, {
+    token: await login('controller'),
+    body: { kind: 'provisional', announceAt: new Date(now + 60_000).toISOString(), reason: 'provisional result (demo data)' },
+  });
+  log(`demo data loaded: ${n} candidates; demo candidate ${demo.applicationNo}; provisional result visible from ${new Date(now + 60_000).toISOString()}`);
+}

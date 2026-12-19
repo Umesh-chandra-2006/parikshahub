@@ -1,6 +1,6 @@
 # ParikshaHub: solution document
 
-Status: **draft, Phase 1 (modules M0 to M2) complete**. Each section grows with the build. Scenario results are in the table near the end, and every number there is a measured one with its scale.
+Status: **Minimum level (modules M0 to M5)**. Each section grows with the build. Scenario results are in the table near the end, and every number there is a measured one with its scale.
 
 ## 1. Requirements derived from the brief
 
@@ -15,6 +15,14 @@ Status: **draft, Phase 1 (modules M0 to M2) complete**. Each section grows with 
 | R7 | Time is read from a clock the runner can move, never from the system time | Architecture section |
 | R8 | A candidate sees only their own data; other services receive no name, phone or date of birth | Invariant 10 |
 | R9 | Everything runs from a fresh clone with only a container runtime, on a 3.6 GB machine | Environment section; owner's machine |
+| R10 | One current admit card per candidate, generated in the background; a crashed worker leaves no gap and no duplicate | Scenario 4; invariant 8 |
+| R11 | An urgent card (a reissue) never waits behind the bulk release | Architecture: priorities |
+| R12 | The QR code proves a card is current to anyone, without exposing personal details | Facts: "a QR code that anyone can check"; invariants 8 and 10 |
+| R13 | An upload is safe to repeat at every level: batch, position, and sheet; a cut-off upload is never stored | Scanning agency; scenario 7; invariant 4 |
+| R14 | A second, different image for a held sheet never silently replaces the first | Invariant 4 ("not lost"), invariant 5 (trace to the image) |
+| R15 | Answer keys and normalisation are versioned data; each mark names its image hash, key version and normalisation version | Architecture; invariant 5 |
+| R16 | A revised key re-scores every sheet of its shift, and the candidate sees why their marks changed | Subject experts; helpdesk; scenario 10 |
+| R17 | Results are published only for a complete, current normalisation, and not seen before the announced minute | Board chairman; invariant 6 |
 
 ## 2. Conflicts and open questions, and what was decided
 
@@ -33,27 +41,43 @@ Status: **draft, Phase 1 (modules M0 to M2) complete**. Each section grows with 
 13. **Which applicants are allocated?** The brief does not say. *Decision:* only applicants whose fee is settled (paid or waived). Allocation learns this from `fee.settled` events, never from the payments database.
 14. **Offline payment for bulk data.** Demo and scale data pay by bank challan through a finance import endpoint. *Decision:* a challan is never accepted for an applicant who already has a gateway order, so the two money paths cannot both charge one applicant.
 15. **An allocation that cannot seat everyone.** *Decision:* such a run is stored and alerted, but never published. A person must add seats or decide.
+16. **When are admit cards generated?** The brief says generation "runs in the background" but not what starts it. *Decision:* a controller releases them (`POST /admin/cards/release`). Seats arrive automatically after each published allocation, but cards are made only on release. After a release, a candidate seated later gets a card automatically (bulk queue), and a candidate whose seat changes gets a reissue (urgent queue).
+17. **What does the QR check show?** "Anyone can check" against invariant 10. *Decision:* the QR holds only a signed card ID and version. The check returns valid or invalid with a reason, and for a valid card the application number, centre, shift and seat, which an invigilator compares with the printed card. It never returns a name, photo or date of birth.
+18. **When does an old card stop being valid?** *Decision (safer option):* at the moment it is replaced (seat change or reissue), not when the new PDF is ready. For a short time a candidate then has no valid card, which the status page explains; an old card with a wrong centre is worse.
+19. **Where do the name and photo on a card come from?** Admit cards must print them, but invariant 10 keeps them in applications. *Decision:* events never carry them. The card-worker asks the applications service's internal API by candidate ID with a short-lived service token, at render time. Admit cards stores only the photo *version* it printed.
+20. **The same sheet uploaded twice, or a different image for the same sheet.** *Decision:* one sheet per (candidate, shift). The same image (same SHA-256) is a duplicate and changes nothing. A different image is a *conflict*: it is stored and kept for a person, raises an alert, and never replaces the first. Images are stored under their content hash, so each image is stored once however often it is sent.
+21. **Several bubbles marked for one question.** The brief does not say. *Decision:* it counts as a wrong answer (-0.25), as on common OMR rules. A faint or partial mark is not guessed: the whole sheet goes to a person (scenario 8).
+22. **Who is "everyone" for a dropped question?** *Decision:* every scored sheet of that shift gets +1, including blanks. Absent candidates have no sheet and get nothing (decision 9).
+23. **Rounding to 2 decimal places.** *Decision:* the exact binary value of the normalised mark is rounded half away from zero (`toFixed(2)`), and stored as whole hundredths. Raw marks are exact integers of quarter-marks; the means and standard deviations are computed from exact integer sums, so the result does not depend on processing order.
+24. **A shift where everyone has the same raw mark (standard deviation 0).** The formula divides by zero. *Decision:* everyone in that shift gets the overall mean.
+25. **When is normalisation computed?** *Decision:* automatically, as soon as every sheet scoring knows of has been read and scored against the latest key of its shift. Sheets waiting for a person block it (decision 7). Each computation is a new version with a hash of its exact inputs; the same inputs never create a second version.
+26. **What is "the final key" for a shift that was not revised?** *Decision:* the subject expert publishes a final version for every shift, even one identical to the provisional key ("confirmed unchanged"). A final result is refused until every shift has a final key, which is the check that would have caught last year's "applied to two shifts but not the third".
+27. **Where does scoring get dates of birth for tie-breaks?** *Decision:* from the applications service's internal API, once per candidate, stored in scoring's own `profiles` table. Events never carry dates of birth.
 
 ## 3. Architecture
 
 ```
-            +-------------- RabbitMQ topic exchange "events" ---------------+
-            |   (per-consumer queues, 1s/5s/30s retry queues, .dlq)          |
-            +-----^-------------------^-------------------^------------------+
-                  | outbox relay      | outbox relay      | outbox relay
- +----------------+--+   +------------+--------+   +------+------------------+
- | applications      |   | payments            |   | allocation              |
- | candidates, logins|   | fees, orders,       |   | centres, candidate copy,|
- | (db: applications)|   | callbacks, ledger   |   | runs, slots, seats      |
- +-------------------+   | (db: payments)      |   | (db: allocation)        |
-                         +--^---------------^--+   +-----------^-------------+
-                            |               |                  |
-                 payment-reconciler     gateway-sim     allocation-worker
-                 (status query,         (simulator,     (streams 9 lakh,
-                  sweep, finance)        fault switches)  pure algorithm)
+                 +--------------------- RabbitMQ topic exchange "events" ----------------------+
+                 |  per-consumer queues, 1 s / 5 s / 30 s retry queues, .dlq with an alert      |
+                 +--^-----------^-------------^----------------^----------------^-----------^---+
+                    | outbox    | outbox      | outbox         | outbox         | outbox    | outbox
+ +------------------+-+ +-------+--------+ +--+-------------+ +-+-------------+ +-+---------+ +--+-----------+
+ | applications       | | payments       | | allocation     | | admit-cards   | | scanning  | | scoring      |
+ | candidates, logins,| | fees, orders,  | | centres, runs, | | seats copy,   | | batches,  | | keys, scores,|
+ | photos (bucket)    | | ledger         | | seats          | | card versions,| | sheets,   | | normalisation|
+ |                    | |                | |                | | PDFs (bucket) | | images    | | merit, pubs  |
+ +----^---------------+ +--^----------^--+ +-----^----------+ +---^-----------+ +--^--------+ +--^-----------+
+      | internal API      |          |          |                |                |             |
+      | (name, photo,  payment-   gateway-  allocation-     card-worker x2     scan-worker   scoring-worker
+      |  date of birth)  reconciler  sim       worker         urgent + bulk     reads bubbles  re-score,
+      +-------------------------------------------------------- queues -------- from PNG ---- normalise
+                                                                                 ^
+                                                                            hub-sim (draws sheets,
+                                                                            cuts uploads, repeats batches)
 
- Shared infrastructure: Postgres (one database and role per service),
- Redis (controllable clock, alerts, crash switches), MinIO (files, from M3).
+ web (React + Vite, served by a small proxy) -> /api/<service>/... ; control room reads queues and alerts
+ Shared infrastructure: Postgres (one database and role per service), Redis (clock, alerts, crash
+ switches), MinIO (one bucket per service: photos, admit-cards, sheets).
 ```
 
 - **Boundaries:** a service owns its data and is the only writer and reader of its database. Postgres enforces this, because each service's role may connect only to its own database. A worker belongs to one service and shares that service's database. Other services learn facts only from events.
@@ -77,6 +101,22 @@ Status: **draft, Phase 1 (modules M0 to M2) complete**. Each section grows with 
 
 **DR-8 Secrets.** Every dev default contains `dev-only`. Outside `APP_ENV=local` or `ci`, a service refuses to start while any environment value contains it. Clock, reset and fault controls are reviewer-only.
 
+**DR-9 Seat events built in Postgres.** When a run is published, one `insert ... select` writes 900 `seats.allocated` events of 1,000 seats into the outbox, in the publish transaction. Rejected: one event per seat (9 lakh consumer transactions), and building the events in Node (135 MB through a 192 MB container).
+
+**DR-10 Admit cards: one row per card version; one current card enforced by the database.** A partial unique index allows one `pending` or `generated` card per candidate, so no bug or race can create a duplicate. A job is 100 card IDs and is acknowledged only after the cards are marked generated; the object key is per card version (`cards/<candidate>/v<n>.pdf`), so a re-render after a crash overwrites the same object. Rejected: one queue message per card (9 lakh messages and acks), and acknowledging before the database update (a crash would leave a gap).
+
+**DR-11 Two queues, two channels, for cards.** `card-worker.urgent` and `card-worker.bulk` are consumed on separate channels with their own prefetch, so a reissue is picked up while a bulk job is running. Rejected: RabbitMQ message priorities on one queue, which still wait behind messages already prefetched.
+
+**DR-12 QR: a signed ID, not signed facts.** The QR holds an HMAC-signed card ID and version. Validity is a live lookup, so a replaced card fails at once and nothing needs revoking. Rejected: signing the centre and seat into the QR (an old card would still verify offline).
+
+**DR-13 Scanning is idempotent at three levels.** A batch per (hub, batch ID) reports the positions it holds (resume); a position per (hub, batch, seq) is accepted once (repeat); a sheet per (candidate, shift) plus its SHA-256 (duplicate or conflict). Each upload is checked against the hash the hub sent, so a cut-off body is refused. Rejected: trusting the hub's batch ID alone, which a re-scan under a new ID would defeat.
+
+**DR-14 The answer sheet is a real image.** The hub simulator draws a PNG with an alignment pattern and bubbles; the scan-worker reads the pixels back (`pngjs`). Unclear marks and corrupt files are therefore real conditions, not flags, which scenarios 8 and 16 will use.
+
+**DR-15 Re-scoring is coordinated through events, and each step checks completeness itself.** A key version's re-score jobs are written in its own transaction, under an exclusive per-shift lock that sheet intake takes in shared mode, so no sheet is missed between the two. Normalisation runs only when every known sheet is read and scored against the latest keys. Publication is accepted only for a complete, current normalisation. If any step fails, its message retries and then dead-letters with an alert; nothing downstream runs on partial data, and `/admin/scoring/status` shows the stage. Rejected: a central orchestrator, which would be one more component to keep alive.
+
+**DR-16 Results gated by the announced minute in scoring (for now).** Until the results read model (M6) exists, `GET /scores/me` shows only publications whose minute has passed on the platform clock, read fresh from Redis on every request. M6 moves lookups to a read model that stays up without scoring.
+
 ## 5. Extra dependencies and why
 
 | Dependency | Why |
@@ -87,8 +127,14 @@ Status: **draft, Phase 1 (modules M0 to M2) complete**. Each section grows with 
 | `zod` | Checking request bodies and event envelopes at the boundary |
 | `vitest`, `fast-check` | Unit tests and property-based (random) tests |
 | `drizzle-kit` (dev) | Generates the SQL migrations |
+| `@aws-sdk/client-s3` | S3-compatible object storage (MinIO) for photos, admit cards and sheet images |
+| `pdfkit` | Renders admit card PDFs |
+| `qrcode` | The QR code on each card |
+| `pngjs` | Draws (hub simulator) and reads (scan-worker) answer sheet images; pure JavaScript, no native build |
+| `react`, `react-dom`, `vite`, `@vitejs/plugin-react` | The web front end, as the brief requires |
+| `cloudflare/cloudflared` image (deployment only) | A free quick tunnel that gives the owner's machine a public HTTPS URL without an account |
 
-Approved and still to come: `@aws-sdk/client-s3`, `pdfkit`, `qrcode`, one image library for answer sheets, the `grafana/k6` image, and Caddy.
+Approved and still to come: the `grafana/k6` image for the load test.
 
 ## 6. Scenario results
 

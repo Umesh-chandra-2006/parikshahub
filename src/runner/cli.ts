@@ -4,8 +4,10 @@
 //   runner seed-demo                    demo data if the platform is empty
 import { spawnSync } from 'node:child_process';
 import { login, ok, urls, waitFor, type Component } from './api.js';
-import { healthy, seedWorld } from './platform.js';
+import { healthy } from './platform.js';
 import { runScenario, SCENARIOS } from './scenarios.js';
+import { seedDemo } from './phase2.js';
+import { env } from '../lib/config.js';
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(`--${name}`);
@@ -54,9 +56,8 @@ export async function main(args: string[]): Promise<void> {
       return;
     }
     const n = Number(flag(args, 'scale') ?? 9000);
-    await seedWorld(reviewer, 1, n, log);
-    await ok('POST', `${urls.allocation()}/admin/allocation/runs`, { token: reviewer, body: { mode: 'publish' } });
-    log(`demo data loaded: ${n} applicants; allocation run requested`);
+    await waitHealthy(['applications', 'payments', 'allocation', 'admitCards', 'scanning', 'scoring', 'hub']);
+    await seedDemo(reviewer, n, log, env('DEMO_PASSWORD'));
     return;
   }
   log(`usage:

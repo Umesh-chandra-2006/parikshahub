@@ -49,6 +49,13 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${PG_SUPERUSER_PASS:-dev-only-postgres}
+      # Read by init.sh once, when the volume is created: one login per service.
+      PG_PASS_APPLICATIONS: ${PG_PASS_APPLICATIONS:-dev-only-applications}
+      PG_PASS_PAYMENTS: ${PG_PASS_PAYMENTS:-dev-only-payments}
+      PG_PASS_ALLOCATION: ${PG_PASS_ALLOCATION:-dev-only-allocation}
+      PG_PASS_ADMIT_CARDS: ${PG_PASS_ADMIT_CARDS:-dev-only-admit_cards}
+      PG_PASS_SCANNING: ${PG_PASS_SCANNING:-dev-only-scanning}
+      PG_PASS_SCORING: ${PG_PASS_SCORING:-dev-only-scoring}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./infra/postgres/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
@@ -287,6 +294,16 @@ services:
       RABBIT_PASS: ${RABBIT_PASS:-dev-only-rabbit}
     healthcheck: { disable: true }
     depends_on: {}
+
+  # Public URL for the deployment on the owner's machine (scripts/deploy-local.sh).
+  # A Cloudflare quick tunnel: free, no account; the URL changes on every start.
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.2
+    profiles: [tunnel]
+    restart: unless-stopped
+    mem_limit: 64m
+    command: ["tunnel", "--no-autoupdate", "--url", "http://web:8080"]
+    depends_on: [web]
 
 volumes:
   pgdata:
