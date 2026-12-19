@@ -706,9 +706,10 @@ export const s6: Scenario = {
     const sawQueue = all.filter((v) => v.some((x) => x.state === 'queued')).length;
     checks.push(check('every answer told the candidate where their card was (not released yet, how many cards are ahead, or ready), ending in ready', allSay === K && sawQueue > K / 2,
       `${allSay} of ${K}; ${sawWait} saw a waiting state before ready (the others' first answer came after their card was made); ${sawQueue} saw their place in the queue`));
+    const rises = all.flatMap((v) => v.flatMap((x, i) => (i > 0 && x.state === 'queued' && v[i - 1].state === 'queued' && x.cardsAhead! > v[i - 1].cardsAhead! ? [`${v[i - 1].cardsAhead}->${x.cardsAhead} (answer ${i + 1} of ${v.length})`] : [])));
     const rising = all.filter((v) => v.some((x, i) => i > 0 && x.state === 'queued' && v[i - 1].state === 'queued' && x.cardsAhead! > v[i - 1].cardsAhead!)).length;
     const firstAhead = all.map((v) => v.find((x) => x.state === 'queued')?.cardsAhead).filter((n): n is number => n !== undefined).sort((a, b) => a - b);
-    checks.push(check('the place in the queue only goes down', rising === 0, `${rising} candidates saw it rise; first places seen from ${firstAhead[0]} to ${firstAhead.at(-1)}`));
+    checks.push(check('the place in the queue only goes down', rising === 0, `${rising} candidates saw it rise ${rises.slice(0, 5).join(', ')}; first places seen from ${firstAhead[0]} to ${firstAhead.at(-1)}`));
     checks.push(check('every candidate downloaded their own card as soon as it was ready', pdfs === K && badPdfs === 0, `${pdfs} PDFs, ${badPdfs} bad`));
     const went = progress.every((p, i) => i === 0 || p.generated >= progress[i - 1].generated);
     checks.push(check('generation finished with every card, its progress only going forward', end.generated === scale && end.pendingBulk === 0 && went,
