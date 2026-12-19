@@ -48,10 +48,11 @@ Status: `todo`, `doing`, `done`, `blocked`. "done" means proven by a passing tes
 - done: scenario 14 PASS (3,000, 13345dd, run 50529760679)
 - done: scenario 8 PASS (10,000 sheets, 7cb2548, run 50526947177); two later test-side failures fixed (f372bbc, bc08975)
 - done: scenario 6 PASS (20,000 cards, 2,000 candidates, 7cb2548 and 13345dd); one run saw 1 rise in queue place, cause open
-- todo: one CI run with every scenario green on one commit, then tag v3-outstanding
+- done: every scenario green in one CI run (50533467484) at bc08975; tag v3-outstanding pushed
 - done: race between sheet intake and attendance found and fixed (cd4a1d1); proof pending
 - done: README, openapi.yaml, events.md, solution.md for M8 (343bb82)
 - done: demo site restarted on the new build, URL in README (606c1c8)
 
 ## Phase 5
-- todo: load test (k6), operations document, final documents, fresh-clone check
+- done: k6 load test (in CI since Phase 3), operations document (7f90d7e), solution document results table, fresh-clone check (CI deploy-check from a clean clone, run 50533467484), live URL (README)
+- todo: video link in README (the owner records it)

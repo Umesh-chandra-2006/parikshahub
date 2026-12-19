@@ -74,4 +74,4 @@ job `scenarios-m8` runs 18, 15, 17 and 14), readable without logging in through
 - Main must always run. Keep code simple enough to explain and change live.
 - Stack: React with Vite, Node.js, Express, TypeScript, PostgreSQL with Drizzle, Redis, RabbitMQ, S3-compatible storage. Justify any other dependency in `docs/solution.md`.
 - The repo is public: no secrets, no personal data, never commit the brief PDF.
-- Tag a level only when all its scenarios pass.
+- Tag a level only when all its scenarios pass. Tags so far: `v1-minimum`, `v2-strong`, `v3-outstanding` (bc08975, CI run 50533467484).

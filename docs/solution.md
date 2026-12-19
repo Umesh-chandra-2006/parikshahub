@@ -170,6 +170,8 @@ Status: **Minimum level (modules M0 to M5)**. Each section grows with the build.
 
 Every number here comes from a run of the scenario runner. Nothing is copied from the plan.
 
+**All scenarios, one commit:** CI run 50533467484 at commit bc08975 (tag `v3-outstanding`) passed every scenario below, all 10 invariants after each (or N/A where nothing applies), at the scales listed, seed 42, with all five jobs green. The rows give the first or most detailed passing run of each.
+
 | Scenario | Status | Scale | Seed | Where measured |
 |---|---|---|---|---|
 | 1 | **PASS** | 20 applicants paying at once (9 s) | 42 | CI run 50457850889, commit 282b37a |
