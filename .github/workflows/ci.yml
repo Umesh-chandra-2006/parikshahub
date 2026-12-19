@@ -1,0 +1,45 @@
+# The grader of record: a clean clone, the whole stack from one command,
+# unit tests, then every finished scenario through the runner.
+name: ci
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      scale2:
+        description: Scenario 2 scale (applicants)
+        default: '900000'
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc -p tsconfig.json --noEmit
+      - run: npx vitest run
+
+  scenarios:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      APP_ENV: ci
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the one image
+        run: docker compose build
+      - name: Start the whole platform (one command)
+        run: docker compose up -d --wait
+      - name: Unit and property tests inside the image
+        run: docker compose run --rm runner test
+      - name: Scenario 1 (payments)
+        run: docker compose run --rm runner scenario 1 --seed 42
+      - name: Scenario 2 (allocation, full scale)
+        run: docker compose run --rm runner scenario 2 --seed 42 --scale ${{ github.event.inputs.scale2 || '900000' }}
+      - name: Memory used by each container
+        if: always()
+        run: docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}'
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail 150

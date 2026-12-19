@@ -1,4 +1,4 @@
-﻿# Private inputs: never commit
+# Private inputs: never commit
 *.pdf
 !docs/solution.pdf
 /PLAN.md
@@ -12,7 +12,7 @@ coverage/
 *.tsbuildinfo
 
 # Env and secrets
-.env
+# .env is committed: it holds only COMPOSE_PROFILES, never secrets
 .env.*
 !.env.example
 *.pem

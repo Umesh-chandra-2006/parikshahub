@@ -1,0 +1,184 @@
+# ParikshaHub: the whole platform from one command.
+#   docker compose up            starts everything (the committed .env sets COMPOSE_PROFILES=all)
+#   COMPOSE_PROFILES=m1 docker compose up    only module 1 (applications, payments) plus data stores
+#
+# Sized for a 3.6 GB Docker host: every container has a memory limit.
+# Every secret below has a dev-only default; outside APP_ENV=local/ci the
+# services refuse to start until real values are supplied.
+
+x-app: &app
+  image: parikshahub:local
+  build: .
+  restart: unless-stopped
+  mem_limit: 192m
+  environment: &app-env
+    APP_ENV: ${APP_ENV:-local}
+    NODE_OPTIONS: --max-old-space-size=128
+    REDIS_URL: redis://redis:6379
+    AMQP_URL: amqp://parikshahub:${RABBIT_PASS:-dev-only-rabbit}@rabbitmq:5672
+    SESSION_KEY: ${SESSION_KEY:-dev-only-session-key}
+    DEMO_PASSWORD: ${DEMO_PASSWORD:-dev-only-demo}
+    CONTROL_TOKEN: ${CONTROL_TOKEN:-dev-only-control}
+    GATEWAY_WEBHOOK_KEY: ${GATEWAY_WEBHOOK_KEY:-dev-only-gateway-webhook}
+    DB_POOL_MAX: "5"
+  healthcheck:
+    test: ["CMD", "wget", "-qO-", "http://localhost:8080/health"]
+    interval: 5s
+    timeout: 3s
+    retries: 30
+  depends_on: &infra
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+    rabbitmq: { condition: service_healthy }
+
+services:
+  # ---------- data stores and broker (always start) ----------
+  postgres:
+    image: postgres:16.4-alpine
+    restart: unless-stopped
+    mem_limit: 640m
+    command: >
+      postgres -c shared_buffers=128MB -c max_connections=200 -c work_mem=8MB
+      -c maintenance_work_mem=64MB -c effective_cache_size=256MB
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${PG_SUPERUSER_PASS:-dev-only-postgres}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 3s
+      retries: 40
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    mem_limit: 96m
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "noeviction", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 40
+
+  rabbitmq:
+    image: rabbitmq:3.13.7-management-alpine
+    restart: unless-stopped
+    mem_limit: 448m
+    environment:
+      RABBITMQ_DEFAULT_USER: parikshahub
+      RABBITMQ_DEFAULT_PASS: ${RABBIT_PASS:-dev-only-rabbit}
+    volumes:
+      - rabbitdata:/var/lib/rabbitmq
+      - ./infra/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/90-parikshahub.conf:ro
+    ports: ["15672:15672"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      retries: 40
+
+  minio:
+    image: minio/minio:RELEASE.2024-10-13T13-34-11Z
+    restart: unless-stopped
+    mem_limit: 256m
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: parikshahub
+      MINIO_ROOT_PASSWORD: ${MINIO_PASS:-dev-only-minio}
+    volumes: [miniodata:/data]
+    ports: ["9001:9001"]
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      retries: 40
+
+  # ---------- module 1: applications and payments ----------
+  applications:
+    <<: *app
+    profiles: [all, m1, m2]
+    command: ["applications"]
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgres://applications:${PG_PASS_APPLICATIONS:-dev-only-applications}@postgres:5432/applications
+    ports: ["8081:8080"]
+
+  payments:
+    <<: *app
+    profiles: [all, m1, m2]
+    command: ["payments"]
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgres://payments:${PG_PASS_PAYMENTS:-dev-only-payments}@postgres:5432/payments
+      GATEWAY_URL: http://gateway-sim:8080
+      GATEWAY_PUBLIC_URL: ${GATEWAY_PUBLIC_URL:-http://localhost:8090}
+    ports: ["8082:8080"]
+
+  payment-reconciler:
+    <<: *app
+    profiles: [all, m1, m2]
+    command: ["payment-reconciler"]
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgres://payments:${PG_PASS_PAYMENTS:-dev-only-payments}@postgres:5432/payments
+      GATEWAY_URL: http://gateway-sim:8080
+    healthcheck: { disable: true }
+
+  gateway-sim:
+    <<: *app
+    profiles: [all, m1, m2]
+    command: ["gateway-sim"]
+    mem_limit: 128m
+    environment:
+      <<: *app-env
+      CALLBACK_URL: http://payments:8080/gateway/callback
+    depends_on:
+      redis: { condition: service_healthy }
+    ports: ["8090:8080"]
+
+  # ---------- module 2: allocation ----------
+  allocation:
+    <<: *app
+    profiles: [all, m2]
+    command: ["allocation"]
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgres://allocation:${PG_PASS_ALLOCATION:-dev-only-allocation}@postgres:5432/allocation
+    ports: ["8083:8080"]
+
+  allocation-worker:
+    <<: *app
+    profiles: [all, m2]
+    command: ["allocation-worker"]
+    mem_limit: 448m
+    environment:
+      <<: *app-env
+      NODE_OPTIONS: --max-old-space-size=320
+      DATABASE_URL: postgres://allocation:${PG_PASS_ALLOCATION:-dev-only-allocation}@postgres:5432/allocation
+    healthcheck: { disable: true }
+
+  # ---------- tools (run on demand: docker compose run --rm runner ...) ----------
+  runner:
+    <<: *app
+    profiles: [tools]
+    restart: "no"
+    mem_limit: 512m
+    entrypoint: ["node", "--enable-source-maps", "dist/main.js", "runner"]
+    command: ["help"]
+    environment:
+      <<: *app-env
+      NODE_OPTIONS: --max-old-space-size=384
+      APPLICATIONS_URL: http://applications:8080
+      PAYMENTS_URL: http://payments:8080
+      ALLOCATION_URL: http://allocation:8080
+      GATEWAY_URL: http://gateway-sim:8080
+      RABBIT_API_URL: http://rabbitmq:15672
+      RABBIT_PASS: ${RABBIT_PASS:-dev-only-rabbit}
+    healthcheck: { disable: true }
+    depends_on: {}
+
+volumes:
+  pgdata:
+  redisdata:
+  rabbitdata:
+  miniodata:
