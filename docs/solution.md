@@ -58,6 +58,11 @@ Status: **Minimum level (modules M0 to M5)**. Each section grows with the build.
 30. **How is a wrong normalisation corrected (scenario 14)?** *Decision:* never by editing marks. A person orders a correction with a reason; it is computed as a new normalisation version naming the one it corrects, then published as a new numbered revision with that reason. The old version and revision stay on record. `GET /admin/normalisations/<v>/verify` recomputes a version from its stored raw marks to find which shift is wrong.
 31. **Logins and the platform clock.** Tokens expire after 8 hours of platform time. A scenario that moves the clock a day (14) logs in again, as a person would.
 
+### Open questions (recorded at the feature freeze, not built)
+
+32. **Scale of scenarios 4 and 13.** Both are proven at 20,000 (admit cards; SMS recipients), not 9 lakh, in CI with seed 42 (last in run 50533467484). By arithmetic from the measured 129 to 179 cards a second (not a measurement), 9 lakh cards would take roughly 1.4 to 2 hours on one CI runner, and 9 lakh SMS at 100 a second take at least 2.5 hours; neither has been run, so neither is claimed.
+33. **One rise in a candidate's place in the card queue (scenario 6).** In CI run 50529644141 (commit 4816225, 20,000 cards, 2,000 candidates, seed 42) one candidate's reported place rose once between two readings, and the scenario failed. It was not seen in the tagged run 50533467484. The cause is not found. The scenario keeps reporting every rise rather than tolerating it.
+
 ## 3. Architecture
 
 ```
@@ -192,14 +197,14 @@ Every number here comes from a run of the scenario runner. Nothing is copied fro
 | 17 | **PASS** | 2,000 sheets; `sheet.read` v1 (563) and v2 (555) side by side; a consumer pinned to v1 left all 555 v2 sheets waiting, none misread or dead-lettered; after the upgrade scores and merit equal the oracle | 42 | CI run 50519521131 (7c715fd) |
 | 14 | **PASS** | 3,000 candidates; the published normalisation of shift 2 found wrong (standard deviation in quarter-marks); corrected as a new version with a reason and published as revision 2; only shift 2's marks and the ranks changed; the corrected list equals the oracle; all 4 departments told what they gained and lost; D01, down for a simulated day, received everything once and in order; 23 candidates saw a withdrawn selection, 12 a new one | 42 | CI run 50529760679, commit 13345dd |
 | 8 | **PASS** | 10,000 sheets, 3,000 unreadable; the other 7,000 scored at once; normalisation and publication waited; two reviewers, never the same sheet; abandoned claims returned after 10 minutes; merit equals the oracle over all 10,000 | 42 | CI run 50526947177, commit 7cb2548 |
-| 6 | **PASS** | 20,000 cards generated while 2,000 candidates checked every 1 to 3 s and downloaded theirs: 142,738 requests at 434 a second, 0 failed, p95 3.5 s; every answer said where the card was. One other run saw 1 candidate's place rise once (cause open) | 42 | CI runs 50526947177 (7cb2548), 50529760679 (13345dd) |
+| 6 | **PASS** | 20,000 cards generated while 2,000 candidates checked every 1 to 3 s and downloaded theirs: 142,738 requests at 434 a second, 0 failed, p95 3.5 s; every answer said where the card was. In the tagged run: 133,479 requests at 445 a second, 0 failed, p95 3.7 s, no place in the queue rose. CI run 50529644141 (4816225) failed: 1 candidate's place rose once (open question 33) | 42 | CI runs 50526947177 (7cb2548), 50529760679 (13345dd), 50533467484 (bc08975) |
 
-Not yet measured: scenario 4 at the full 9 lakh cards (a `workflow_dispatch` input), and peak memory during a run.
+Not yet measured: scenarios 4 and 13 at the full 9 lakh (both proven at 20,000 only; `workflow_dispatch` inputs `scale4` and `scale13`, never run), and peak memory during a run. Scenarios 3, 5, 9, 10, 11, 12, 14 to 18 and 19 also ran below 9 lakh, at the scales in the table (setup decision 4).
 
 ## 7. Known bugs and limitations
 
 - The gateway simulator keeps its state in memory. Restarting it mid-scenario loses its record of charges.
-- Seats for applicants whose fee settles after the published run are not yet handled. They show as `eligibleSinceRun` in the invariant output. An incremental allocation is planned with the centre-cancellation work (M7).
+- Seats for applicants whose fee settles after the published run are not yet handled. They show as `eligibleSinceRun` in the invariant output. An incremental allocation was not built before the feature freeze; the centre-cancellation work (M7) moves only candidates who already hold a seat.
 - Tokens are HMAC-signed with one shared key that every service verifies, including the short-lived service tokens. A service that leaked the key could mint tokens. Asymmetric signing would fix this; it was deferred to keep the code small.
 - Every service uses the same MinIO login. Buckets are separate per service, and each service opens only its own, but the store does not enforce it. Per-service MinIO users are the fix.
 - Scoring knows only the sheets scanning has announced. Since scenario 15 every sheet waits for its candidate's attendance, but a present candidate whose sheet never arrives is not yet reported.

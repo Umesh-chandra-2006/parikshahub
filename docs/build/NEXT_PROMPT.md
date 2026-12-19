@@ -6,18 +6,18 @@ Paste everything below the line into a new Claude Code session opened in the rep
 
 Continue building ParikshaHub, my take-home assessment, in this repository. The assessment brief PDF is in the repo folder but not committed. It is the source of truth, and wins over the plan wherever they conflict. My answers to the setup questions are already recorded in `docs/build/PROGRESS.md` under "Decisions". Do not ask them again.
 
-**Deadline:** feature freeze Sunday 20 Dec 2026, 12:30 pm IST; submission by 4:00 pm IST. Check the time (IST) at the start of each module and apply the "If it slips" rules in `docs/build/PLAN.md`. Documents and deployment are never given up for features. After 11:30 am IST on 20 Dec, start no new scenario: finish, document and submit.
+**Deadline:** feature freeze Sunday 20 Dec 2026, 12:30 pm IST; submission by 4:00 pm IST. Features are frozen already: Phase 5 checks were done on 20 Dec at about 04:00 IST. Check the time (IST) first. Documents and deployment are never given up for features.
 
 **1. Read first.** Read `CLAUDE.md`, everything in `docs/build/`, `docs/solution.md`, `docs/operations.md` and `git log --oneline`.
 
-**2. Verify, don't trust.** Phase 4 is done: tag `v3-outstanding` on bc08975, where CI run 50533467484 passed every scenario (1 to 19) and all five jobs (`unit`, `scenarios`, `scenarios-m8`, `scenario-2-full`, `deploy-check`). Check the latest run on `main` still passes. Read job IDs from `https://api.github.com/repos/Umesh-chandra-2006/parikshahub/actions/runs/<run id>/jobs` and each step's summary from `https://api.github.com/repos/Umesh-chandra-2006/parikshahub/check-runs/<job id>/annotations` (60 unauthenticated calls an hour; annotations appear when a job finishes and start with every FAIL line). Document-only pushes do not start CI.
+**2. Verify, don't trust.** Phases 4 and 5 are done: tag `v3-outstanding` on bc08975, where CI run 50533467484 passed every scenario (1 to 19) and all five jobs (`unit`, `scenarios`, `scenarios-m8`, `scenario-2-full`, `deploy-check`). Check the latest run on `main` still passes. Read job IDs from `https://api.github.com/repos/Umesh-chandra-2006/parikshahub/actions/runs/<run id>/jobs` and each step's summary from `https://api.github.com/repos/Umesh-chandra-2006/parikshahub/check-runs/<job id>/annotations` (60 unauthenticated calls an hour; annotations appear when a job finishes and start with every FAIL line). Document-only pushes do not start CI, so 50533467484 stays the latest run unless code changes.
 The demo site runs on this machine through `scripts/deploy-local.sh` with 1,500 candidates (URL in the README; it changes whenever the tunnel restarts; Docker Desktop must be running). Restart it with `DEMO_SCALE=1500 bash scripts/deploy-local.sh`, then update the README with the new URL.
 
-**3. Phase 5 only** (features are frozen; start no new scenario), **without asking me any questions**:
-- Check the live URL answers (demo candidate login, card, result); restart it if not, and update the README.
-- Read `docs/solution.md`, `docs/operations.md` and the README once more for anything stale or unmeasured; every number must name its run, scale and seed.
-- Open questions to record, not to build: in run 50529644141 one candidate's place in the card queue rose once (scenario 6; not seen in later runs; the check reports any rise); scenarios 4 and 13 are proven at 20,000, not 9 lakh.
-- Leave the video link to me.
+**3. Before submission only** (features are frozen; start no new scenario), **without asking me any questions**:
+- Check the live URL answers (demo candidate login, card, result) shortly before 4:00 pm IST; restart it if not, and update the README with the new URL and time.
+- If I have added the video link to the README, check that it is there; otherwise leave it to me.
+- Open questions 32 and 33 in `docs/solution.md` (scenarios 4 and 13 at 20,000 only; one queue-place rise in scenario 6, run 50529644141) stay recorded, not built.
+- Change no code. If something is found broken, record it in PROGRESS.md "Known bugs" and report it; fix it only if the fix is small, then let CI prove it before 12:30 pm IST.
 
 **Rules:**
 - **Checkpoints:** after every module and every newly passing scenario, update, commit and push `CLAUDE.md`, `docs/build/PLAN.md`, `docs/build/TASKS.md`, `docs/build/PROGRESS.md` and this file (`docs/build/NEXT_PROMPT.md`). I may be cut off by a usage limit without warning.
@@ -30,7 +30,7 @@ The demo site runs on this machine through `scripts/deploy-local.sh` with 1,500 
 - **Documents:** measured numbers only, with the scale used.
 - **The repo:** main must always run. The repo is public: no secrets, no personal data, never commit the PDF.
 
-**4. End of session.** Stop when the Phase 5 checks are done, by the 4:00 pm IST submission at the latest, or earlier on a usage-limit warning or a nearly full context. Leave the code runnable, do a final CHECKPOINT, then send me:
+**4. End of session.** Stop when these checks are done, by the 4:00 pm IST submission at the latest, or earlier on a usage-limit warning or a nearly full context. Leave the code runnable, do a final CHECKPOINT, then send me:
 1. Done this session.
 2. Tests run: a table of scenario, PASS/FAIL, scale and seed.
 3. What is actually complete (proven by a passing test) versus only written.

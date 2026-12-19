@@ -12,7 +12,7 @@ You need only a container runtime (Docker with Compose v2).
 git clone https://github.com/Umesh-chandra-2006/parikshahub
 cd parikshahub
 docker compose up -d --wait                          # the whole platform: services, workers, broker, stores, simulators
-docker compose run --rm runner seed-demo             # demo data: 9,000 candidates, allocation, admit cards, scored sheets, a provisional result
+docker compose run --rm runner seed-demo             # demo data (seed 1): 9,000 candidates, allocation, admit cards, scored sheets, a provisional result
 docker compose run --rm runner test                  # unit and property tests
 docker compose run --rm runner scenario 1 --seed 42  # one scenario, repeatable from its seed
 docker compose run --rm runner scenario 2 --seed 42 --scale 9000   # smaller than the default 9 lakh
@@ -58,13 +58,12 @@ docker compose restart payments
 
 ### Memory
 
-Every container has a memory limit. The limits are caps, not use: they add up to about 4.7 GB across 19 containers, more than the owner's 3.6 GB Docker host, because not every container peaks at once. To run less, start one module with a profile (above).
+Every container has a memory limit. The limits are caps, not use: with `COMPOSE_PROFILES=all` they add up to about 6.5 GiB across 30 containers (read from `docker compose config` at commit 7406640, card-worker counted twice), more than the owner's 3.6 GB Docker host, because not every container peaks at once. To run less, start one module with a profile (above).
 
-Measured with `docker stats` in CI:
-- After the quick scenarios (1, 4, 7, 10), at commit 282b37a: about **990 MiB in use** across 19 containers. RabbitMQ 169 MiB, Postgres 148 MiB, MinIO 86 MiB, Redis 4 MiB, and each Node process 20 to 53 MiB.
-- After the 9-lakh allocation, at commit 282b37a: about **1,010 MiB in use**. Postgres 241 MiB, RabbitMQ 179 MiB, MinIO 52 MiB, and each Node process 21 to 42 MiB.
-
-- After the quick scenarios at commit e9f0edc (with the results service, 22 app and data containers): MinIO 210 MiB, Postgres 187 MiB, RabbitMQ 178 MiB, each Node process 25 to 57 MiB.
+Measured with `docker stats` in CI, after scenarios run with seed 42 at their default scales:
+- After scenarios 1, 4, 7 and 10, commit 282b37a (CI run 50457850889): about **990 MiB in use** across 19 containers. RabbitMQ 169 MiB, Postgres 148 MiB, MinIO 86 MiB, Redis 4 MiB, and each Node process 20 to 53 MiB.
+- After the 9-lakh allocation (scenario 2 at 900,000), same commit and run: about **1,010 MiB in use**. Postgres 241 MiB, RabbitMQ 179 MiB, MinIO 52 MiB, and each Node process 21 to 42 MiB.
+- After all quick scenarios, commit 6ebc00f (CI run 50502349210), 28 containers: about **1.5 GiB in use**. Postgres 202 MiB, RabbitMQ 182 MiB, MinIO 107 MiB, Redis 5 MiB, each Node process 25 to 57 MiB.
 
 Peak use during a run has not been measured yet.
 
@@ -98,7 +97,7 @@ bash scripts/deploy-local.sh --stop
 
 On the live site every role's password is `pariksha-demo-2026`, and the demo candidate is `SSRB260000001`.
 
-**Live URL:** https://marked-funny-bomb-treatments.trycloudflare.com (restarted Sat 19 Dec 2026, about 23:58 IST, from commit 6c2c754 on the owner's machine; 1,500 demo candidates; the demo candidate's login, admit card, provisional result and selection status checked through this URL). A quick-tunnel URL changes whenever the tunnel restarts, and the site is up only while that machine runs it; if this link does not answer, the platform is down or has a new URL. The video link will be added here.
+**Live URL:** https://marked-funny-bomb-treatments.trycloudflare.com (rebuilt Sun 20 Dec 2026, about 03:30 IST, on the tagged code (commit 7406640, same code as bc08975) on the owner's machine, keeping its data and its tunnel; 1,500 demo candidates; the demo candidate's login, ready admit card and provisional result checked through this URL then). A quick-tunnel URL changes whenever the tunnel restarts, and the site is up only while that machine runs it; if this link does not answer, the platform is down or has a new URL. The video link will be added here.
 
 ## Documents
 
