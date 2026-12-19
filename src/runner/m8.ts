@@ -558,11 +558,21 @@ export const s8: Scenario = {
           if (res.status === 201) stats.posted++;
           else stats.failed.push(`${res.status} ${JSON.stringify(res.body)}`);
         }
-        progress.push((await ok('GET', `${urls.scanning()}/admin/review/stats`, { token: reviewer })).waiting);
       }
     };
+    // Progress as a person watching the queue sees it: one reader, one reading at a time.
+    let reviewing = true;
+    const watcher = (async () => {
+      while (reviewing) {
+        progress.push((await ok('GET', `${urls.scanning()}/admin/review/stats`, { token: reviewer })).waiting);
+        await new Promise((res) => setTimeout(res, 500));
+      }
+      progress.push((await ok('GET', `${urls.scanning()}/admin/review/stats`, { token: reviewer })).waiting);
+    })();
     const t1 = Date.now();
     await Promise.all([work(r1), work(r2)]);
+    reviewing = false;
+    await watcher;
     log(`  two reviewers answered ${stats.posted} sheets in ${Math.round((Date.now() - t1) / 1000)} s`);
     const flat = stats.claims.flat();
     checks.push(check('reviewers working at once never get the same sheet', new Set(flat).size === flat.length && !flat.some((id) => abandoned.some((a) => a.sheetId === id)),
