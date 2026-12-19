@@ -425,16 +425,20 @@ export const s14: Scenario = {
       unaffected.length ? `unaffected ${unaffected.join(',')}` : 'every department was affected'));
 
     // A day passes with the department down: the notice waits and is retried, never dropped.
+    // Logins last 8 hours of platform time, so after the day everyone logs in again.
+    let rv = reviewer;
     let refusedDuringDay = 0;
     if (down) {
       const r0 = (await dept('/control/state')).refused as number;
       for (let h = 6; h <= 24; h += 6) {
-        await ok('POST', `${urls.applications()}/admin/clock/advance`, { token: reviewer, body: { ms: 6 * 3_600_000 } });
+        rv = await login('reviewer');
+        await ok('POST', `${urls.applications()}/admin/clock/advance`, { token: rv, body: { ms: 6 * 3_600_000 } });
         const target = (await dept('/control/state')).refused as number;
         await waitFor(`retried after ${h} hours`, async () => ((await dept('/control/state')).refused > target ? true : null), 60_000, 250).catch(() => null);
       }
       refusedDuringDay = ((await dept('/control/state')).refused as number) - r0;
-      const hooks = (await ok('GET', `${urls.notifications()}/admin/webhooks`, { token: reviewer })) as any[];
+      rv = await login('reviewer');
+      const hooks = (await ok('GET', `${urls.notifications()}/admin/webhooks`, { token: rv })) as any[];
       const pending = hooks.find((x) => x.departmentId === down && x.key === `selection:${pub.revision}`);
       checks.push(check(`while ${down} is down for a day its notice waits and is retried, never dropped`, refusedDuringDay >= 4 && pending?.status === 'pending' && pending.attempts >= 4,
         `${refusedDuringDay} refused attempts over the day; webhook ${pending?.status}, ${pending?.attempts} attempts`));
@@ -452,12 +456,13 @@ export const s14: Scenario = {
     }
 
     // Everywhere else: candidates and departments read the corrected selection from the read model.
-    const now = await Promise.all([...withdrawnPeople, ...addedPeople].map((p) => ok('GET', `${urls.results()}/selections/me`, { token: p.token })));
+    const relog = async (p: (typeof w.people)[number]) => login(p.applicationNo, `S14-password-${w.people.indexOf(p)}`);
+    const now = await Promise.all([...withdrawnPeople, ...addedPeople].map(async (p) => ok('GET', `${urls.results()}/selections/me`, { token: await relog(p) })));
     const wOk = now.slice(0, withdrawnPeople.length).every((s) => s.state === 'withdrawn' && s.reason === reason);
     const aOk = now.slice(withdrawnPeople.length).every((s) => s.state === 'selected' && s.revision === pub.revision);
     checks.push(check('a candidate whose selection was withdrawn sees it as withdrawn, with the reason; a newly selected one sees it (invariant 8)', withdrawnPeople.length > 0 && wOk && aOk,
       `${withdrawnPeople.length} withdrawn and ${addedPeople.length} added among the ${w.people.length} candidates with logins`));
-    const lists = await Promise.all(POSTS.map(([d]) => ok('GET', `${urls.results()}/departments/${d}/selections`, { token: reviewer })));
+    const lists = await Promise.all(POSTS.map(([d]) => ok('GET', `${urls.results()}/departments/${d}/selections`, { token: rv })));
     const listsOk = lists.every((l, i) => l.revision === pub.revision && l.selected.length === after.get(POSTS[i][0])!.size && l.selected.every((s: Selection) => after.get(POSTS[i][0])!.has(s.applicationNo)));
     const d1 = await login('department');
     const other = await call('GET', `${urls.results()}/departments/D02/selections`, { token: d1 });

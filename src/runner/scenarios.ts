@@ -192,10 +192,12 @@ export async function runScenario(s: Scenario, seed: number, scale: number, log:
     checks = [check('scenario completed without error', false, String(e))];
   }
   // Invariants are checked on a settled platform: read models may lag their producers by a moment.
-  await waitSettled(reviewer).catch((e) => checks.push(check('the platform settled before the invariant checks', false, String(e))));
+  // A fresh login: a scenario may move the platform clock past the first token's 8 hours.
+  const fresh = await login('reviewer');
+  await waitSettled(fresh).catch((e) => checks.push(check('the platform settled before the invariant checks', false, String(e))));
   const dlq = await deadLetters();
   checks.push(check('no message ended in a dead-letter queue', dlq === 0, `${dlq} dead letters`));
-  const invariants = await checkInvariants(reviewer);
+  const invariants = await checkInvariants(fresh);
   for (const c of checks) log(`  ${c.pass ? 'PASS' : 'FAIL'}  ${c.name}${c.detail ? `  (${c.detail})` : ''}`);
   log('  -- invariants --');
   for (const i of invariants) log(`  ${i.status.padEnd(4)}  ${String(i.n).padStart(2)}. ${i.name}  (${i.detail})`);
