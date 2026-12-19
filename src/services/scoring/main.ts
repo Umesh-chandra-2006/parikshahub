@@ -27,7 +27,7 @@ import { consume } from '../../lib/bus.js';
 import { firstTime } from '../../lib/outbox.js';
 import { newId } from '../../lib/trace.js';
 import { DROPPED, explainChange } from './rules.js';
-import { currentInputs, meritHashSql } from './normalise.js';
+import { currentInputs, meritHashSql, PRESENT } from './normalise.js';
 import { rebuildMerit } from './rebuild.js';
 
 const JOB = 500;
@@ -83,19 +83,23 @@ export async function main(): Promise<void> {
   async function status() {
     const perShift = (
       await db.execute(sql`with ${LATEST} select l.shift, l.version as "keyVersion", l.kind,
-        (select count(*)::int from sheets s where s.shift = l.shift) as sheets,
-        (select count(*)::int from sheets s where s.shift = l.shift and s.answers is null) as unread,
-        (select count(*)::int from scores sc where sc.shift = l.shift and sc.key_version = l.version) as scored
+        (select count(*)::int from sheets s where s.shift = l.shift) as "allSheets",
+        (select count(*)::int from sheets s where s.shift = l.shift and ${sql.raw(PRESENT('s'))}) as sheets,
+        (select count(*)::int from sheets s where s.shift = l.shift and not exists (select 1 from attendance a where a.candidate_id = s.candidate_id and a.shift = s.shift)) as "awaitingAttendance",
+        (select count(*)::int from sheets s join attendance a on a.candidate_id = s.candidate_id and a.shift = s.shift and a.status = 'absent' where s.shift = l.shift) as "flaggedAbsent",
+        (select count(*)::int from sheets s where s.shift = l.shift and s.answers is null and ${sql.raw(PRESENT('s'))}) as unread,
+        (select count(*)::int from scores sc where sc.shift = l.shift and sc.key_version = l.version and ${sql.raw(PRESENT('sc'))}) as scored
         from latest l order by l.shift`)
     ).rows;
     const [norm] = await db.select().from(normalisations).orderBy(desc(normalisations.version)).limit(1);
     const pubs = await db.select().from(publications).orderBy(asc(publications.revision));
     const { n: allSheets } = (await db.execute(sql`select count(*)::int as n from sheets`)).rows[0] as { n: number };
-    const complete = allSheets === perShift.reduce((t: number, s: any) => t + s.sheets, 0) && perShift.every((s: any) => s.unread === 0 && s.scored === s.sheets);
+    const complete = allSheets === perShift.reduce((t: number, s: any) => t + s.allSheets, 0) && perShift.every((s: any) => s.unread === 0 && s.scored === s.sheets && s.awaitingAttendance === 0);
     // Current means computed on exactly today's inputs, not merely on the same key versions.
     const now = await currentInputs(async (q) => (await db.execute(sql.raw(q))).rows);
     const current = !!norm && complete && norm.inputHash === now.inputHash;
-    return { perShift, latestNormalisation: norm ? { ...norm } : null, latestNormalisationIsCurrent: current, publications: pubs };
+    const sum = (f: string) => perShift.reduce((t: number, s: any) => t + s[f], 0);
+    return { perShift, awaitingAttendance: sum('awaitingAttendance'), flaggedAbsent: sum('flaggedAbsent'), latestNormalisation: norm ? { ...norm } : null, latestNormalisationIsCurrent: current, publications: pubs };
   }
 
   app.get('/admin/scoring/status', requireRole('controller', 'reviewer', 'subject_expert'), h(async (_req, res) => res.json(await status())));
@@ -114,6 +118,8 @@ export async function main(): Promise<void> {
       }
       if (b.kind === 'final' && st.perShift.some((s: any) => s.kind !== 'final')) throw new HttpError(409, 'a final result needs a final key for every shift');
       const norm = st.latestNormalisation;
+      const [dup] = await db.select().from(publications).where(and(eq(publications.kind, b.kind), eq(publications.normVersion, norm.version)));
+      if (dup) throw new HttpError(409, `normalisation ${norm.version} is already published as revision ${dup.revision} (${b.kind})`);
       const rev = await db.transaction(async (tx) => {
         const { r } = (await tx.execute(sql`select coalesce(max(revision), 0) + 1 as r from publications`)).rows[0] as { r: number };
         await tx.insert(publications).values({
@@ -271,6 +277,18 @@ export async function main(): Promise<void> {
         invariant6: { applicable: pubs.length > 0, ok: zero(inv6, ['publications']), checks: inv6 },
         invariant7: { applicable: pubs.length > 0, ok: zero(inv7), checks: inv7 },
       });
+    }),
+  );
+
+  // Sheets flagged for a person: the candidate's latest attendance record says absent (scenario 15). Never scored.
+  app.get(
+    '/admin/sheets/flagged',
+    requireRole('reviewer', 'scan_reviewer', 'controller'),
+    h(async (_req, res) => {
+      const rows = (await db.execute(sql`select s.sheet_id as "sheetId", s.candidate_id as "candidateId", s.shift, a.centre_id as "centreId", a.seq as "attendanceSeq",
+          'candidate marked absent' as reason from sheets s join attendance a on a.candidate_id = s.candidate_id and a.shift = s.shift
+        where a.status = 'absent' order by s.shift, s.sheet_id limit 10000`)).rows;
+      res.json({ sheets: rows });
     }),
   );
 

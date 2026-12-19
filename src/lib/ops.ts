@@ -14,6 +14,7 @@ import { hardKill } from './crash.js';
 let redis: Redis | undefined;
 let me = '';
 let inFlight = 0;
+let pins: Record<string, string> = {};
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export async function initOps(url: string, component: string): Promise<void> {
@@ -34,9 +35,17 @@ export async function initOps(url: string, component: string): Promise<void> {
     }
     await redis!.set(`up:${component}`, String(process.pid), 'PX', 3000);
     if (inFlight > 0) await redis!.set(me, String(inFlight), 'PX', BUSY_TTL_MS);
+    pins = await redis!.hgetall(`pin:${component}`);
   };
   await beat();
   setInterval(() => void beat().catch(() => {}), 500).unref();
+}
+
+/** The highest version of an event type this component reads: what its code knows, unless the
+ *  reviewer has pinned it to an older one to stand in for a component not yet upgraded (scenario 17). */
+export function understood(type: string, known: number): number {
+  const pinned = Number(pins[type] ?? 0);
+  return pinned > 0 ? Math.min(pinned, known) : known;
 }
 
 // Messages this process holds and has not yet acknowledged. The runner's "settled" check reads it:
@@ -92,6 +101,20 @@ export function addOpsRoutes(
     const c = Component.parse(req.params.component);
     res.json({ component: c, boots: Number((await r().get(`boots:${c}`)) ?? 0) });
   }));
+  // Pin a component to an older version of an event type (it then behaves as old code would: it
+  // defers newer messages to an upgraded consumer). DELETE removes every pin ("the upgrade").
+  app.post('/admin/faults/pin', requireRole('reviewer'), h(async (req, res) => {
+    guard();
+    const b = z.object({ component: Component, type: z.string().regex(/^[a-z_.]+$/), version: z.number().int().min(1) }).parse(req.body);
+    await r().hset(`pin:${b.component}`, b.type, String(b.version));
+    res.json(b);
+  }));
+  app.delete('/admin/faults/pin', requireRole('reviewer'), h(async (_req, res) => {
+    const keys = await r().keys('pin:*');
+    if (keys.length) await r().del(...keys);
+    res.json({ cleared: keys.map((k) => k.slice(4)) });
+  }));
+
   // Messages held by consumers right now, per process (see busy above).
   app.get('/admin/faults/busy', requireRole('reviewer'), h(async (_req, res) => {
     const keys = await r().keys('busy:*');

@@ -4,8 +4,8 @@
 // audit store is append-only, that one trace ID follows a request across
 // services, and that a replay into a consumer's queue changes nothing it already has.
 import { createHash } from 'node:crypto';
-import { call, control, login, ok, urls } from './api.js';
-import { alerts, waitSettled } from './platform.js';
+import { call, control, login, ok, urls, waitFor } from './api.js';
+import { alerts, deadLetters, waitSettled } from './platform.js';
 import { rng } from './world.js';
 import { oracleMerit, type OracleSheet } from './oracle.js';
 import { answersFor, makeBatches, makeKey, photo, uploadAll } from './phase2.js';
@@ -215,6 +215,84 @@ export const s15: Scenario = {
     checks.push(check('the flagged sheet is kept (not lost): scanning still holds it and its image', held.sheets.length === 1, `status ${held.sheets[0]?.status}`));
     const pub = await call('POST', `${urls.scoring()}/admin/publications`, { token: controller, body: { kind: 'provisional', announceAt: new Date(Math.ceil((nowMs + 5 * 3_600_000 + 600_000) / 60_000) * 60_000).toISOString(), reason: 'provisional result' } });
     checks.push(check('with attendance complete, the result can be published', pub.status === 201, `HTTP ${pub.status}`));
+    return checks;
+  },
+};
+
+// ---------------------------------------------------------------- scenario 17
+export const s17: Scenario = {
+  id: 17,
+  title: 'One event type changes shape (sheet.read v1 -> v2); old and new versions run side by side and nothing breaks',
+  defaultScale: 2_000,
+  scaleUnit: 'answer sheets',
+  needs: ['applications', 'payments', 'allocation', 'scanning', 'hub', 'scoring', 'audit'],
+  async run(ctx) {
+    const { seed, reviewer, log } = ctx;
+    const checks: StepCheck[] = [];
+    const w = await seatedWorld(ctx, 0, 'S17');
+    const keys = { 0: makeKey(seed, 0), 1: makeKey(seed, 1), 2: makeKey(seed, 2) } as Record<number, string[]>;
+    await publishKeys(keys, 'provisional', 'provisional key');
+    const answers = new Map(w.seats.map((s, i) => [s.candidateId, answersFor(seed, i, keys[s.shift])]));
+    const batches = makeBatches(w.seats, w.centres, answers, 'S17');
+    const half = Math.ceil(batches.length / 2);
+    const firstHalf = batches.slice(0, half);
+    const n1 = firstHalf.reduce((t, b) => t + b.sheets.length, 0);
+    const versions = async () => {
+      const st = await ok('GET', `${urls.audit()}/admin/audit/stats`, { token: reviewer });
+      const v = (n: number) => st.byType.find((t: any) => t.type === 'sheet.read' && t.version === n)?.n ?? 0;
+      return { v1: v(1) as number, v2: v(2) as number };
+    };
+    const unread = async () => (await ok('GET', `${urls.scoring()}/admin/scoring/status`, { token: reviewer })).perShift.reduce((t: number, p: any) => t + p.unread, 0) as number;
+
+    // Phase 1: two scan-workers publish v1 and v2 side by side; the scoring-worker is pinned to v1 (old code).
+    await ok('POST', `${urls.applications()}/admin/faults/pin`, { token: reviewer, body: { component: 'scoring-worker', type: 'sheet.read', version: 1 } });
+    await uploadAll(firstHalf);
+    const seen = await waitFor('every sheet of the first half read and announced', async () => { const v = await versions(); return v.v1 + v.v2 === n1 ? v : null; }, 600_000, 1000);
+    // The old consumer reads every v1 sheet; the v2 ones wait for an upgraded consumer.
+    const waiting = await waitFor('the old consumer to finish what it can read', async () => { const u = await unread(); return u === seen.v2 ? u + 1 : null; }, 600_000, 1000);
+    await new Promise((r) => setTimeout(r, 12_000)); // two more deferral rounds: still waiting, not misread or dropped
+    const still = await unread();
+    const dl0 = await deadLetters();
+    checks.push(check('both shapes were published side by side by the old and the new scan-worker', seen.v1 > 0 && seen.v2 > 0, `v1 ${seen.v1}, v2 ${seen.v2} of ${n1}`));
+    checks.push(check('the old consumer (pinned to v1) read every v1 sheet, and left every v2 sheet waiting: none misread, none dropped, no dead letter', waiting - 1 === seen.v2 && still === seen.v2 && dl0 === 0,
+      `${still} sheets waiting (v2 ${seen.v2}); ${dl0} dead letters`));
+    const st0 = await ok('GET', `${urls.scoring()}/admin/scoring/status`, { token: reviewer });
+    checks.push(check('meanwhile nothing is normalised or publishable on part of the sheets', !st0.latestNormalisationIsCurrent));
+
+    // Phase 2: the consumer is upgraded (the pin removed); the waiting v2 sheets are read; the rest uploads with both shapes.
+    await ok('DELETE', `${urls.applications()}/admin/faults/pin`, { token: reviewer });
+    await waitSettled(reviewer);
+    await uploadAll(batches.slice(half));
+    await waitSettled(reviewer);
+    const norm = await currentNormalisation(reviewer, 'normalisation over all sheets');
+    const all = await versions();
+    checks.push(check('after the upgrade every sheet of either shape is read and scored', all.v1 + all.v2 === w.seats.length && (await unread()) === 0, `v1 ${all.v1}, v2 ${all.v2}`));
+    const scored = new Map<string, number>();
+    for (const shift of [0, 1, 2]) {
+      for (const sc of await pages<any>((o) => `${urls.scoring()}/admin/scores?shift=${shift}&keyVersion=${norm.keyVersions[String(shift)]}&offset=${o}&limit=10000`, 'scores', reviewer)) scored.set(sc.candidateId, sc.rawQ);
+    }
+    const sheets: OracleSheet[] = w.seats.map((s) => ({ candidateId: s.candidateId, applicationNo: s.applicationNo, dob: w.dob.get(s.candidateId)!, shift: s.shift, answers: answers.get(s.candidateId)! }));
+    const oracle = oracleMerit(sheets, keys);
+    const rawDiffers = oracle.filter((m) => scored.get(m.candidateId) !== m.rawQ).length;
+    const marks = new Map((await pages<Mark>((o) => `${urls.scoring()}/admin/marks?normVersion=${norm.version}&offset=${o}&limit=10000`, 'marks', reviewer)).map((m) => [m.candidateId, m]));
+    const meritDiffers = oracle.filter((m) => { const x = marks.get(m.candidateId); return !x || x.rank !== m.rank || x.normalisedC !== m.normalisedC; }).length;
+    checks.push(check('scores and merit equal the oracle, whichever shape each sheet arrived in', rawDiffers === 0 && meritDiffers === 0, `${rawDiffers} raw and ${meritDiffers} merit differ of ${oracle.length}`));
+
+    // v2 carries every marked bubble; it says the same as v1 wherever v1 can say it.
+    const hist: any[] = [];
+    for (let after = 0; ; ) {
+      const page = await ok('GET', `${urls.audit()}/admin/history?types=sheet.read&after=${after}&limit=2000`, { token: reviewer });
+      hist.push(...page.events);
+      if (page.events.length < 2000) break;
+      after = page.last;
+    }
+    const v2 = hist.filter((e) => e.version === 2);
+    const several = v2.flatMap((e) => (e.payload.marks as string[]).filter((m) => m.length > 1));
+    const v2Wrong = v2.filter((e) => (e.payload.marks as string[]).map((m) => (m === '' ? '-' : m.length === 1 ? m : '*')).join('') !== answers.get(e.payload.candidateId)).length;
+    const v1Wrong = hist.filter((e) => e.version === 1).filter((e) => e.payload.answers !== answers.get(e.payload.candidateId)).length;
+    checks.push(check('each shape carries exactly the answers on the sheet; v2 also names the bubbles where several were marked', v2Wrong === 0 && v1Wrong === 0 && v2.length > 0,
+      `${v1Wrong} v1 and ${v2Wrong} v2 events differ from the sheet; ${several.length} several-marked questions named in v2 (e.g. ${several[0] ?? 'none'})`));
+    log(`  sheet.read v1 ${all.v1}, v2 ${all.v2}; v2 waited ${seen.v2} sheets for the upgraded consumer`);
     return checks;
   },
 };

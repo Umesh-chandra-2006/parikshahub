@@ -146,3 +146,21 @@ export const objectionDecisions = pgTable('objection_decisions', {
   decidedAt: timestamp('decided_at', { withTimezone: true }).notNull(),
   objections: integer('objections').notNull(),
 });
+
+/**
+ * Each candidate's attendance per shift, from attendance.recorded: the record with the
+ * highest centre sequence wins, whatever order records arrive in. A sheet counts (is
+ * scored, normalised and ranked) only if its candidate is present; a sheet whose
+ * candidate is absent is flagged for a person and never scored. status: present | absent
+ */
+export const attendance = pgTable(
+  'attendance',
+  {
+    candidateId: uuid('candidate_id').notNull(),
+    shift: smallint('shift').notNull(),
+    seq: integer('seq').notNull(),
+    status: text('status').notNull(),
+    centreId: integer('centre_id').notNull(),
+  },
+  (t) => ({ pk: primaryKey({ columns: [t.candidateId, t.shift] }) }),
+);

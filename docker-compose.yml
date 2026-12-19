@@ -239,6 +239,21 @@ services:
     environment:
       <<: [*app-env, *s3]
       DATABASE_URL: postgres://scanning:${PG_PASS_SCANNING:-dev-only-scanning}@postgres:5432/scanning
+      SHEET_READ_VERSION: "1"
+    healthcheck: { disable: true }
+
+  # The same worker on the new shape of sheet.read (v2), running beside the old one (scenario 17).
+  scan-worker-v2:
+    <<: *app
+    profiles: [all, m4, m5]
+    command: ["scan-worker"]
+    mem_limit: 160m
+    environment:
+      <<: [*app-env, *s3]
+      COMPONENT: scan-worker-v2
+      NODE_OPTIONS: --max-old-space-size=112
+      DATABASE_URL: postgres://scanning:${PG_PASS_SCANNING:-dev-only-scanning}@postgres:5432/scanning
+      SHEET_READ_VERSION: "2"
     healthcheck: { disable: true }
 
   hub-sim:

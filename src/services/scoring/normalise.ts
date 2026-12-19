@@ -18,7 +18,9 @@ const MARKS_BATCH = 1000;
 
 export type NormaliseResult = { status: 'computed'; version: number } | { status: 'waiting'; reason: string } | { status: 'unchanged' | 'busy' };
 
-const SCORED = `${LATEST}, cur as (select sc.* from scores sc join latest k on k.shift = sc.shift and k.version = sc.key_version)`;
+// A sheet counts only if its candidate is present (scenario 15): an absent candidate's sheet is flagged, never scored.
+export const PRESENT = (s: string) => `exists (select 1 from attendance a where a.candidate_id = ${s}.candidate_id and a.shift = ${s}.shift and a.status = 'present')`;
+const SCORED = `${LATEST}, cur as (select sc.* from scores sc join latest k on k.shift = sc.shift and k.version = sc.key_version where ${PRESENT('sc')})`;
 
 // The exact inputs of a normalisation: the latest key version of every shift
 // and every scored sheet's raw mark against it. A normalisation is current
@@ -51,11 +53,13 @@ async function run(conn: pg.PoolClient, fetchMeritData: Parameters<typeof maybeN
   const one = async (q: string, p: unknown[] = []) => (await conn.query(q, p)).rows[0];
   const s = await one(`with ${LATEST} select
       (select count(*)::int from sheets) as sheets,
-      (select count(*)::int from sheets where answers is null) as unread,
+      (select count(*)::int from sheets s where not exists (select 1 from attendance a where a.candidate_id = s.candidate_id and a.shift = s.shift)) as "awaitingAttendance",
+      (select count(*)::int from sheets s where answers is null and ${PRESENT('s')}) as unread,
       (select count(*)::int from (select distinct shift from sheets) x where shift not in (select shift from latest)) as "shiftsWithoutKey",
-      (select count(*)::int from sheets s join latest k on k.shift = s.shift where s.answers is not null
+      (select count(*)::int from sheets s join latest k on k.shift = s.shift where s.answers is not null and ${PRESENT('s')}
         and not exists (select 1 from scores sc where sc.sheet_id = s.sheet_id and sc.key_version = k.version)) as unscored`);
   if (s.sheets === 0) return { status: 'waiting', reason: 'no sheets yet' };
+  if (s.awaitingAttendance > 0) return { status: 'waiting', reason: `${s.awaitingAttendance} sheets waiting for their centre's attendance` };
   if (s.unread > 0) return { status: 'waiting', reason: `${s.unread} sheets not read yet (or waiting for review)` };
   if (s.shiftsWithoutKey > 0) return { status: 'waiting', reason: 'a shift has no answer key yet' };
   if (s.unscored > 0) return { status: 'waiting', reason: `${s.unscored} sheets not scored against the latest key` };

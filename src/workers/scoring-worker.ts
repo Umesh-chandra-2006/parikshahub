@@ -18,7 +18,9 @@ import { currentTrace } from '../lib/trace.js';
 import { log } from '../lib/log.js';
 import { busy } from '../lib/ops.js';
 import type { Tx } from '../lib/db.js';
-import { keys, scores, sheets } from '../services/scoring/schema.js';
+import { attendance, keys, scores, sheets } from '../services/scoring/schema.js';
+import { raiseAlert } from '../lib/alerts.js';
+import { readSheetRead } from '../lib/event-versions.js';
 import { scoreSheet } from '../services/scoring/rules.js';
 import { maybeNormalise } from '../services/scoring/normalise.js';
 
@@ -26,9 +28,16 @@ export const SHIFT_LOCK = 7400; // shared by sheet intake, exclusive while a key
 
 type SheetRow = typeof sheets.$inferSelect;
 
+/** Scores read sheets of present candidates only: a sheet without attendance waits, an absent candidate's sheet is never scored. */
 export async function scoreRows(tx: Tx, rows: SheetRow[], shift: number, version: number, items: string[]): Promise<number> {
-  const values = rows
-    .filter((r) => r.answers !== null && r.shift === shift)
+  const read = rows.filter((r) => r.answers !== null && r.shift === shift);
+  if (read.length === 0) return 0;
+  const present = new Set(
+    (await tx.select({ id: attendance.candidateId }).from(attendance)
+      .where(and(eq(attendance.shift, shift), eq(attendance.status, 'present'), inArray(attendance.candidateId, read.map((r) => r.candidateId))))).map((r) => r.id),
+  );
+  const values = read
+    .filter((r) => present.has(r.candidateId))
     .map((r) => {
       const s = scoreSheet(r.answers!, items);
       return { sheetId: r.sheetId, keyVersion: version, shift, candidateId: r.candidateId, ...s, imageKey: r.imageKey, sha256: r.sha256, computedAt: clock.now() };
@@ -77,11 +86,15 @@ export async function main(): Promise<void> {
 
   await consume(bus, {
     queue: 'scoring-worker.sheets',
-    bindings: ['sheet.received', 'sheet.read'],
+    bindings: ['sheet.received', 'sheet.read', 'attendance.recorded'],
     prefetch: 16,
     handler: async (e) => {
-      const p = e.payload as { sheetId: string; candidateId: string; shift: number; imageKey: string; sha256: string; answers?: string };
-      await db.transaction(async (tx) => {
+      if (e.type === 'attendance.recorded') return onAttendance(e.payload as Attendance);
+      // sheet.read comes in more than one shape (old and new scan-workers side by side); one reader for all.
+      const p: { sheetId: string; candidateId: string; shift: number; imageKey: string; sha256: string; answers?: string } =
+        e.type === 'sheet.read' ? readSheetRead(e) : (e.payload as any);
+      // Returns the attendance record if this read sheet belongs to a candidate marked absent (it is flagged, not scored).
+      const absent = await db.transaction(async (tx) => {
         if (!(await firstTime(tx, 'scoring-worker.sheets', e.eventId))) return;
         await tx.execute(sql`select pg_advisory_xact_lock_shared(${SHIFT_LOCK}, ${p.shift})`);
         const row = { sheetId: p.sheetId, candidateId: p.candidateId, shift: p.shift, imageKey: p.imageKey, sha256: p.sha256, answers: p.answers ?? null };
@@ -91,14 +104,46 @@ export async function main(): Promise<void> {
           .values(row)
           .onConflictDoUpdate({ target: sheets.sheetId, set: { answers: sql`coalesce(${sheets.answers}, excluded.answers)` } });
         if (e.type !== 'sheet.read') return;
+        const [a] = await tx.select().from(attendance).where(and(eq(attendance.candidateId, p.candidateId), eq(attendance.shift, p.shift)));
         const [latest] = await tx.select().from(keys).where(eq(keys.shift, p.shift)).orderBy(sql`${keys.version} desc`).limit(1);
-        if (!latest) return; // scored when the first key for this shift is published
-        const [stored] = await tx.select().from(sheets).where(eq(sheets.sheetId, p.sheetId));
-        await scoreRows(tx, [stored], p.shift, latest.version, latest.items);
+        if (latest) {
+          const [stored] = await tx.select().from(sheets).where(eq(sheets.sheetId, p.sheetId));
+          await scoreRows(tx, [stored], p.shift, latest.version, latest.items);
+        } // else scored when the first key for this shift is published
+        return a?.status === 'absent' ? a : undefined;
       });
+      if (absent) await raiseAlert('sheet-from-absent-candidate', { sheetId: p.sheetId, candidateId: p.candidateId, shift: p.shift, centreId: absent.centreId });
       soon();
     },
   });
+
+  // Attendance, possibly hours late and out of order: for each candidate and shift the record with
+  // the highest centre sequence wins. A candidate who becomes present has their read sheet scored now;
+  // one who becomes absent has their sheet flagged (never scored), and someone is told.
+  type Attendance = { centreId: number; shift: number; records: { candidateId: string; status: string; seq: number }[] };
+  // No inbox needed: applying the same record again changes no row (its seq is not higher), so it scores and tells nobody twice.
+  async function onAttendance(a: Attendance): Promise<void> {
+    const latest = new Map<string, { status: string; seq: number }>();
+    for (const r of a.records) if ((latest.get(r.candidateId)?.seq ?? 0) < r.seq) latest.set(r.candidateId, r);
+    const ids = [...latest.keys()];
+    const changed = await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock_shared(${SHIFT_LOCK}, ${a.shift})`);
+      const applied = (await tx.execute(sql`insert into attendance (candidate_id, shift, seq, status, centre_id)
+          select x.id, ${a.shift}, x.seq, x.status, ${a.centreId}
+          from unnest(${`{${ids.join(',')}}`}::uuid[], ${`{${ids.map((i) => latest.get(i)!.seq).join(',')}}`}::int[], ${`{${ids.map((i) => latest.get(i)!.status).join(',')}}`}::text[]) as x(id, seq, status)
+        on conflict (candidate_id, shift) do update set seq = excluded.seq, status = excluded.status, centre_id = excluded.centre_id
+          where attendance.seq < excluded.seq
+        returning candidate_id, status`)).rows as { candidate_id: string; status: string }[];
+      if (applied.length === 0) return [];
+      const touched = await tx.select().from(sheets).where(and(eq(sheets.shift, a.shift), inArray(sheets.candidateId, applied.map((r) => r.candidate_id))));
+      const [key] = await tx.select().from(keys).where(eq(keys.shift, a.shift)).orderBy(sql`${keys.version} desc`).limit(1);
+      if (key) await scoreRows(tx, touched, a.shift, key.version, key.items);
+      const absent = new Set(applied.filter((r) => r.status === 'absent').map((r) => r.candidate_id));
+      return touched.filter((s) => absent.has(s.candidateId) && s.answers !== null);
+    });
+    for (const s of changed) await raiseAlert('sheet-from-absent-candidate', { sheetId: s.sheetId, candidateId: s.candidateId, shift: s.shift, centreId: a.centreId });
+    soon();
+  }
 
   await consume(bus, {
     queue: 'scoring-worker.compute',

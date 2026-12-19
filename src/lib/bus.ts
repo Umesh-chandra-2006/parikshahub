@@ -6,9 +6,11 @@ import { log } from './log.js';
 import { withTrace } from './trace.js';
 import { raiseAlert } from './alerts.js';
 import { busy } from './ops.js';
+import { NewerVersionError } from './event-versions.js';
 
 export const EXCHANGE = 'events';
 const RETRY_TIERS_MS = [1_000, 5_000, 30_000];
+const MAX_DEFERRALS = 720; // 5 s each: an hour
 
 export type Bus = { conn: ChannelModel; pub: ConfirmChannel };
 
@@ -97,6 +99,24 @@ export async function consume(bus: Bus, opts: ConsumeOptions): Promise<void> {
       ch.ack(msg);
     } catch (e) {
       const err = e instanceof Error ? e.message : String(e);
+      if (e instanceof NewerVersionError) {
+        // Not a failure: this consumer is older than the message. It waits in the retry queue for an
+        // upgraded consumer, without using up attempts; after an hour of waiting, a person is told.
+        const deferred = Number(msg.properties.headers?.['x-deferred'] ?? 0) + 1;
+        if (deferred <= MAX_DEFERRALS) {
+          ch.sendToQueue(`${opts.queue}.retry.${RETRY_TIERS_MS[1]}`, msg.content, {
+            persistent: true,
+            messageId: msg.properties.messageId,
+            headers: { ...msg.properties.headers, 'x-deferred': deferred, 'x-last-error': err },
+          });
+          if (deferred === 1) log.warn('message newer than this consumer: deferred to an upgraded consumer', { queue: opts.queue, type: env.type, version: env.version });
+        } else {
+          ch.sendToQueue(`${opts.queue}.dlq`, msg.content, { persistent: true, headers: { ...msg.properties.headers, 'x-last-error': err } });
+          await raiseAlert('dead-letter', { queue: opts.queue, type: env.type, eventId: env.eventId, err: `no consumer understood it for an hour: ${err}` });
+        }
+        ch.ack(msg);
+        return;
+      }
       if (attempts < maxAttempts) {
         const tier = RETRY_TIERS_MS[Math.min(attempts - 1, RETRY_TIERS_MS.length - 1)];
         ch.sendToQueue(`${opts.queue}.retry.${tier}`, msg.content, {

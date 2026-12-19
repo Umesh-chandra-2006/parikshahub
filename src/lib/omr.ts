@@ -48,7 +48,7 @@ export function drawSheet(answers: string, opts: DrawOptions = {}): Buffer {
 }
 
 export type ReadResult =
-  | { ok: true; answers: string }
+  | { ok: true; answers: string; marks: string[] }
   | { ok: false; reason: 'corrupt'; detail: string }
   | { ok: false; reason: 'unclear'; questions: number[] };
 
@@ -74,6 +74,7 @@ export function readSheet(image: Buffer): ReadResult {
     if (Math.abs(centre(c, 0) - PATTERN[c]) > 60) return { ok: false, reason: 'corrupt', detail: 'alignment pattern not found' };
   }
   let answers = '';
+  const marks: string[] = [];
   const unclear: number[] = [];
   for (let q = 0; q < QUESTIONS; q++) {
     const row = HEADER / CELL + q;
@@ -84,7 +85,8 @@ export function readSheet(image: Buffer): ReadResult {
       else if (g < 200) unclear.push(q);
     }
     answers += filled.length === 0 ? '-' : filled.length === 1 ? OPTIONS[filled[0]] : '*';
+    marks.push(filled.map((o) => OPTIONS[o]).join(''));
   }
   if (unclear.length > 0) return { ok: false, reason: 'unclear', questions: [...new Set(unclear)] };
-  return { ok: true, answers };
+  return { ok: true, answers, marks };
 }

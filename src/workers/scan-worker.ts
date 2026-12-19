@@ -17,10 +17,14 @@ import { countJobAndMaybeCrash } from '../lib/crash.js';
 import { openStore } from '../lib/storage.js';
 import { readSheet } from '../lib/omr.js';
 import { sheets } from '../services/scanning/schema.js';
+import { sheetReadEvent } from '../lib/event-versions.js';
+import { envInt } from '../lib/config.js';
 
 export async function main(): Promise<void> {
   const { db, bus, redis } = await boot({ service: 'scanning', relay: true });
   const store = await openStore('sheets');
+  // Which shape of sheet.read this worker publishes (scenario 17: old and new workers run side by side).
+  const sheetReadVersion = envInt('SHEET_READ_VERSION', 1) === 2 ? 2 : 1;
 
   await consume(bus, {
     queue: 'scan-worker.sheets',
@@ -42,7 +46,10 @@ export async function main(): Promise<void> {
           .returning();
         if (!u) return false;
         const base = { sheetId, candidateId: s.candidateId, shift: s.shift, imageKey: s.imageKey, sha256: s.sha256 };
-        if (result.ok) await emit(tx, makeEvent('sheet.read', 1, sheetId, 1, { ...base, answers: result.answers }));
+        if (result.ok) {
+          const ev = sheetReadEvent(sheetReadVersion, { ...base, answers: result.answers, marks: result.marks });
+          await emit(tx, makeEvent('sheet.read', ev.version, sheetId, 1, ev.payload));
+        }
         else await emit(tx, makeEvent('sheet.needs_review', 1, sheetId, 1, { ...base, reason: result.reason, problem }));
         return true;
       });

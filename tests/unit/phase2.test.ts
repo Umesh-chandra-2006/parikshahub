@@ -17,7 +17,7 @@ const key = fc.array(keyItem, { minLength: QUESTIONS, maxLength: QUESTIONS });
 describe('answer sheet images (OMR)', () => {
   it('reads back exactly what was drawn, for random sheets', () => {
     fc.assert(fc.property(answers, (a) => {
-      expect(readSheet(drawSheet(a))).toEqual({ ok: true, answers: a });
+      expect(readSheet(drawSheet(a))).toMatchObject({ ok: true, answers: a });
     }), { numRuns: 60 });
   });
   it('sends a faint mark to a person, and refuses a corrupt image', () => {
