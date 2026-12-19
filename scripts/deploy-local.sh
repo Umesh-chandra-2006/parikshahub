@@ -15,9 +15,11 @@ cd "$(dirname "$0")/.."
 
 ENVF=.env.deploy
 DC=(docker compose --env-file .env --env-file "$ENVF")
+# --profile replaces COMPOSE_PROFILES rather than adding to it, so name both.
+TDC=("${DC[@]}" --profile all --profile tunnel)
 
 if [ "${1:-}" = "--stop" ]; then
-  "${DC[@]}" --profile tunnel down
+  "${TDC[@]}" down
   exit 0
 fi
 
@@ -39,17 +41,17 @@ fi
 
 if [ "${1:-}" = "--fresh" ]; then
   echo "Deleting this project's containers and data volumes"
-  "${DC[@]}" --profile tunnel down -v
+  "${TDC[@]}" down -v
 fi
 
 echo "Building and starting the platform"
 "${DC[@]}" up -d --build --wait
 
 echo "Starting the tunnel"
-"${DC[@]}" --profile tunnel up -d tunnel
+"${TDC[@]}" up -d tunnel
 url=""
 for _ in $(seq 1 60); do
-  url=$("${DC[@]}" --profile tunnel logs tunnel 2>&1 | grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' | tail -1 || true)
+  url=$("${TDC[@]}" logs tunnel 2>&1 | grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' | tail -1 || true)
   [ -n "$url" ] && break
   sleep 2
 done

@@ -12,9 +12,12 @@ x-s3: &s3
   S3_ACCESS_KEY: parikshahub
   S3_SECRET_KEY: ${MINIO_PASS:-dev-only-minio}
 
+# Every Node component runs the same image. Only applications (in every profile)
+# and runner build it: compose would otherwise build the same image once per
+# service, in parallel, which exhausts a small Docker host.
 x-app: &app
   image: parikshahub:local
-  build: .
+  pull_policy: never
   restart: unless-stopped
   mem_limit: 192m
   environment: &app-env
@@ -109,7 +112,8 @@ services:
   # ---------- module 1: applications and payments ----------
   applications:
     <<: *app
-    profiles: [all, m1, m2, m3, m5]
+    build: .
+    profiles: [all, m1, m2, m3, m4, m5]
     command: ["applications"]
     environment:
       <<: [*app-env, *s3]
@@ -276,6 +280,7 @@ services:
   # ---------- tools (run on demand: docker compose run --rm runner ...) ----------
   runner:
     <<: *app
+    build: .
     profiles: [tools]
     restart: "no"
     mem_limit: 512m

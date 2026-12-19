@@ -36,7 +36,7 @@ The committed `.env` sets `COMPOSE_PROFILES=all`, so a plain `docker compose up`
 COMPOSE_PROFILES=m1 docker compose up -d      # applications, payments, reconciler, gateway simulator
 COMPOSE_PROFILES=m2 docker compose up -d      # m1 plus allocation and its worker
 COMPOSE_PROFILES=m3 docker compose up -d      # m2 plus admit-cards and card-worker
-COMPOSE_PROFILES=m4 docker compose up -d      # scanning, scan-worker and the hub simulator
+COMPOSE_PROFILES=m4 docker compose up -d      # scanning, scan-worker, the hub simulator, and applications (which builds the image)
 COMPOSE_PROFILES=m5 docker compose up -d      # everything except the web front end
 ```
 
