@@ -28,19 +28,37 @@ Services refuse to start in `APP_ENV=demo` while any secret still has a `dev-onl
 | 20,000 cards in 118 s, 169 a second, with one card-worker really killed halfway and restarted | 20,000, 2 card-workers | CI run 50488720916, commit eb647ad |
 | 20,000 cards in 155 s, 129 a second, same fault | 20,000 | CI run 50502349210, commit 6ebc00f |
 | 14 cards a second | 2,000 | owner's machine |
+| 2,000 candidates checking `/cards/me` every 1 to 3 s and downloading their PDF while 20,000 cards were generated: 142,738 requests at 434 a second, 0 failed, p50 1.5 s, p95 3.5 s, max 7.0 s | 20,000 cards, admit-cards pool of 10 connections | CI run 50526947177, commit 7cb2548 |
+| The same with card status as three queries and a pool of 5: 75,427 requests at 288 a second, 0 failed, p50 3.1 s, p95 10.3 s | 20,000 | CI run 50521320855, commit 22131ee |
+
+A candidate asking "where is my card?" is told: no seat yet, not released yet, how many cards are ahead of theirs in its queue (counted by the order cards were requested), or ready with centre and seat.
+
+## Answer sheets: attendance and review
+
+- **Attendance** comes from each hub with the sheets (`POST /hub/attendance`, signed by the hub), as numbered records per centre. A centre that was offline sends later; records may arrive out of order, and the highest sequence number decides. A sheet counts only once its candidate's attendance says present. A sheet from a candidate marked absent is flagged, kept and never scored, and an alert is raised; `GET /admin/sheets/flagged` on scoring lists them. `GET /admin/scoring/status` shows `awaitingAttendance` and `flaggedAbsent`; normalisation and publication wait while any sheet has no attendance.
+- **Review by people.** A sheet the machine cannot read waits for a person. Scan reviewers claim sheets (`POST /review/claim`, up to 100, a lease of 10 minutes of platform time), look at the image, and key in what is marked (`POST /review/sheets/<id>`). `GET /admin/review/stats` shows waiting, claimed and reviewed. Raw marks of the other sheets are made at once; normalisation and publication wait for the queue to empty.
+
+| Measured | Scale | Where |
+|---|---|---|
+| 412 sheets of an offline centre held until its attendance arrived hours late and out of order; 20 absent candidates' sheets flagged, none scored | 3,000 candidates | CI run 50519521131, commit 7c715fd |
+| 3,000 unreadable sheets reviewed by 2 reviewers (60 claims, no sheet given twice); the 7,000 others scored before review began | 10,000 sheets | CI run 50526947177, commit 7cb2548 |
 
 ## Result day
 
 1. Publish the final keys (`POST /admin/keys` on scoring, subject expert). Re-score jobs run on their own; `GET /admin/scoring/status` shows the stage.
 2. When normalisation is complete, schedule the publication for a whole minute (`POST /admin/publications`). Scoring refuses a publication for incomplete or outdated marks.
 3. Results are read from the results service. They appear at the announced minute on the platform clock, and only when every mark batch has reached the read model. The results service keeps answering while scoring and admit-cards are stopped.
-4. Departments are told by signed webhooks, retried until they acknowledge.
+4. Departments are told by signed webhooks, retried until they acknowledge, oldest first per department. Set the posts first (`PUT /admin/posts` on scoring): a final publication fills them in merit order and each department is told at the announced minute whom it gained and lost. A department reads its current list at `GET /departments/<d>/selections` on results.
+5. **A published result found wrong.** Find the shift: `GET /admin/normalisations/<v>/verify` recomputes a version from its raw marks. Fix the cause, then order the correction with a reason (`POST /admin/normalisations/<v>/recompute`); it becomes a new normalisation version naming the one it corrects. Publish it as a new revision with the same reason. Nothing is edited in place; the earlier revision stays on record.
+6. **History.** The audit service keeps every event. `GET /admin/trace/<traceId>` on audit shows one request's path across services; a deleted merit list is rebuilt with `POST /admin/merit/rebuild` on scoring, and the results read model with `POST /admin/results/rebuild?source=audit`.
 
 | Measured | Scale | Where |
 |---|---|---|
 | 20 candidates looking up their results at once at the minute, with scoring stopped: all 20 correct in 59 ms | 3,000 candidates | CI run 50488720916 |
 | Rebuilding the read model from event history: 835 ms, identical digest | 3,000 candidates (6,180 marks over 4 normalisation versions, 3,001 cards) | CI run 50488720916 |
 | A scoring-worker killed in the middle of a re-score: identical merit hash, raw scores, marks and ranks to a clean run | 3,000 | CI run 50488720916 |
+| A wrong normalisation corrected as revision 2; D01, down for a simulated day, received its 4 webhooks once each, in order, on return (its oldest waiting webhook tried 7 times while down) | 3,000 candidates, 4 departments, 600 posts | CI run 50529760679, commit 13345dd |
+| A deleted merit list rebuilt from the audit history, equal to the published hash; the results read model rebuilt from it in 776 ms | 3,000 | CI run 50519521131, commit 7c715fd |
 
 ## Notifications
 
@@ -68,6 +86,7 @@ This is a scaled-down test on one CI runner: one candidate's lookup repeated, no
 |---|---|
 | After the quick scenarios, 22 containers: Postgres 187 MiB, MinIO 210 MiB, RabbitMQ 178 MiB, each Node process 25 to 57 MiB | CI run 50486456560, commit e9f0edc |
 | After all quick scenarios, 28 containers: Postgres 202 MiB, RabbitMQ 182 MiB, MinIO 107 MiB, Redis 5 MiB, each Node process 25 to 57 MiB; about 1.5 GiB in all | CI run 50502349210, commit 6ebc00f |
+| After scenarios 18, 15 and 17, 30 containers (with audit and scan-worker-v2): Postgres 193 MiB, RabbitMQ 183 MiB, MinIO 87 MiB, audit 37 MiB, each Node process 20 to 48 MiB | CI run 50519521131, commit 7c715fd |
 
 ## Not measured yet
 
