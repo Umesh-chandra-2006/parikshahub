@@ -4,6 +4,7 @@
 // audit store is append-only, that one trace ID follows a request across
 // services, and that a replay into a consumer's queue changes nothing it already has.
 import { createHash } from 'node:crypto';
+import { readSheet, QUESTIONS } from '../lib/omr.js';
 import { call, control, login, ok, urls, waitFor } from './api.js';
 import { alerts, deadLetters, waitSettled } from './platform.js';
 import { rng } from './world.js';
@@ -463,6 +464,145 @@ export const s14: Scenario = {
     const own = await call('GET', `${urls.results()}/departments/D01/selections`, { token: d1 });
     checks.push(check('each department\'s list in the read model is the corrected one; a department reads only its own', listsOk && own.status === 200 && other.status === 403,
       `lists right ${listsOk}; D01 reading D01 ${own.status}, D02 ${other.status}`));
+    const dead = await deadLetters();
+    checks.push(check('no message ended in a dead-letter queue', dead === 0, `${dead} dead letters`));
+    return checks;
+  },
+};
+
+// ---------------------------------------------------------------- scenario 8
+/** What a person sees on the paper: the letters marked at each question ('' blank, 'AC' for the two the hub draws for '*'). */
+const marksOf = (answers: string) => [...answers].map((a) => (a === '-' ? '' : a === '*' ? 'AC' : a));
+
+export const s8: Scenario = {
+  id: 8,
+  title: '3,000 sheets cannot be read by machine: they go to people, the rest is scored without waiting; normalisation and publication wait',
+  defaultScale: 10_000,
+  scaleUnit: 'answer sheets',
+  needs: ['applications', 'payments', 'allocation', 'scanning', 'hub', 'scoring'],
+  async run(ctx) {
+    const { seed, scale, reviewer, log } = ctx;
+    const checks: StepCheck[] = [];
+    const w = await seatedWorld(ctx, 1, 'S08');
+    const keys = { 0: makeKey(seed, 0), 1: makeKey(seed, 1), 2: makeKey(seed, 2) } as Record<number, string[]>;
+    await publishKeys(keys, 'final', 'final key');
+    const answers = new Map(w.seats.map((s, i) => [s.candidateId, answersFor(seed, i, keys[s.shift])]));
+    const batches = makeBatches(w.seats, w.centres, answers, 'S08');
+    // 3,000 sheets (30% at small scales) get one to three faint marks the machine cannot decide.
+    const U = Math.min(3_000, Math.floor(w.seats.length * 0.3));
+    const r = rng(seed + 8);
+    const all = batches.flatMap((b) => b.sheets);
+    const unclear = new Map<string, number[]>();
+    while (unclear.size < U) {
+      const sh = all[Math.floor(r() * all.length)];
+      if (unclear.has(sh.candidateId)) continue;
+      const qs = [...new Set(Array.from({ length: 1 + Math.floor(r() * 3) }, () => Math.floor(r() * QUESTIONS)))].sort((a, b) => a - b);
+      unclear.set(sh.candidateId, qs);
+      sh.unclear = qs;
+    }
+    const t0 = Date.now();
+    await uploadAll(batches);
+    await waitSettled(reviewer);
+    log(`  ${w.seats.length} sheets uploaded and read in ${Math.round((Date.now() - t0) / 1000)} s; ${U} have unclear marks`);
+
+    const st = await ok('GET', `${urls.scanning()}/admin/scanning/stats`, { token: reviewer });
+    checks.push(check('exactly the sheets with unclear marks wait for a person; every other sheet was read by machine', st.sheetsByStatus.needs_review === U && st.sheetsByStatus.read === w.seats.length - U,
+      JSON.stringify(st.sheetsByStatus)));
+    const sc = await ok('GET', `${urls.scoring()}/admin/scoring/status`, { token: reviewer });
+    const scored = sc.perShift.reduce((n: number, p: any) => n + p.scored, 0);
+    checks.push(check('the rest of scoring did not wait: every machine-read sheet is already scored', scored === w.seats.length - U, `${scored} scored, ${U} waiting for review`));
+    const controller = await login('controller');
+    const nowMs = (await ok('GET', `${urls.applications()}/admin/clock`)).nowMs as number;
+    const early = await call('POST', `${urls.scoring()}/admin/publications`, { token: controller, body: { kind: 'final', announceAt: new Date(nowMs + 3_600_000).toISOString(), reason: 'should be refused' } });
+    checks.push(check('where it must wait, it waits: no normalisation (each sheet moves its shift\'s mean) and publication refused', !sc.latestNormalisation && early.status === 409,
+      `normalisation ${sc.latestNormalisation ? 'v' + sc.latestNormalisation.version : 'none'}; publication HTTP ${early.status}`));
+
+    // People: three reviewers. One claims ten sheets and walks away.
+    const [r1, r2, r3] = await Promise.all(['scan-reviewer', 'scan-reviewer-2', 'scan-reviewer-3'].map((u) => login(u)));
+    const abandoned = (await ok('POST', `${urls.scanning()}/review/claim`, { token: r3, body: { limit: 10 } })).sheets as { sheetId: string }[];
+    const image = async (id: string, token: string) => {
+      const res = await fetch(`${urls.scanning()}/review/sheets/${id}/image`, { headers: { authorization: `Bearer ${token}` } });
+      return { status: res.status, png: Buffer.from(await res.arrayBuffer()) };
+    };
+    const person = w.people[0];
+    const probe = await image(abandoned[0].sheetId, person.token);
+    checks.push(check('a candidate cannot open a sheet in the review queue (invariant 10)', probe.status === 403, `HTTP ${probe.status}`));
+
+    // Who wrote which sheet: the runner looks up each claimed sheet's candidate from scanning's staff view.
+    const sheetsToReview = (await ok('GET', `${urls.scanning()}/admin/sheets?status=needs_review&limit=10000`, { token: reviewer })).sheets as { id: string; candidateId: string; problem: string }[];
+    const byId = new Map(sheetsToReview.map((s) => [s.id, s]));
+    const stats: { claims: string[][]; seen: number; problemMatches: number; imageShowsUnclear: number; posted: number; failed: string[] } = { claims: [], seen: 0, problemMatches: 0, imageShowsUnclear: 0, posted: 0, failed: [] };
+    const progress: number[] = [];
+    const work = async (token: string) => {
+      for (;;) {
+        const claim = (await ok('POST', `${urls.scanning()}/review/claim`, { token, body: { limit: 50 } })).sheets as { sheetId: string; problem: string }[];
+        if (claim.length === 0) return;
+        stats.claims.push(claim.map((c) => c.sheetId));
+        for (const c of claim) {
+          const s = byId.get(c.sheetId)!;
+          const want = unclear.get(s.candidateId) ?? [];
+          if (c.problem === `unclear marks at questions ${want.map((q) => q + 1).join(', ')}`) stats.problemMatches++;
+          const img = await image(c.sheetId, token);
+          const read = readSheet(img.png);
+          if (img.status === 200 && !read.ok && read.reason === 'unclear' && JSON.stringify(read.questions) === JSON.stringify(want)) stats.imageShowsUnclear++;
+          stats.seen++;
+          const res = await call('POST', `${urls.scanning()}/review/sheets/${c.sheetId}`, { token, body: { marks: marksOf(answers.get(s.candidateId)!) } });
+          if (res.status === 201) stats.posted++;
+          else stats.failed.push(`${res.status} ${JSON.stringify(res.body)}`);
+        }
+        progress.push((await ok('GET', `${urls.scanning()}/admin/review/stats`, { token: reviewer })).waiting);
+      }
+    };
+    const t1 = Date.now();
+    await Promise.all([work(r1), work(r2)]);
+    log(`  two reviewers answered ${stats.posted} sheets in ${Math.round((Date.now() - t1) / 1000)} s`);
+    const flat = stats.claims.flat();
+    checks.push(check('reviewers working at once never get the same sheet', new Set(flat).size === flat.length && !flat.some((id) => abandoned.some((a) => a.sheetId === id)),
+      `${stats.claims.length} claims, ${flat.length} sheets, ${new Set(flat).size} distinct`));
+    checks.push(check('a reviewer sees the image and exactly the questions the machine could not decide', stats.seen === U - abandoned.length && stats.problemMatches === stats.seen && stats.imageShowsUnclear === stats.seen,
+      `${stats.seen} seen; problem text right for ${stats.problemMatches}; image unclear at the same questions for ${stats.imageShowsUnclear}`));
+    checks.push(check('progress is shown: the waiting count only goes down', progress.every((p, i) => i === 0 || p <= progress[i - 1]) && progress.at(-1) === abandoned.length,
+      `waiting ${progress.slice(0, 3).join(', ')} ... ${progress.slice(-2).join(', ')} over ${progress.length} readings`));
+
+    // The ten abandoned sheets: held while the claim lasts, then back in the queue.
+    const held = await ok('GET', `${urls.scanning()}/admin/review/stats`, { token: reviewer });
+    const sc2 = await ok('GET', `${urls.scoring()}/admin/scoring/status`, { token: reviewer });
+    await waitSettled(reviewer);
+    const sc3 = await ok('GET', `${urls.scoring()}/admin/scoring/status`, { token: reviewer });
+    checks.push(check('while ten sheets are still out with a reviewer, normalisation still waits', held.waiting === abandoned.length && held.claimed === abandoned.length && !sc2.latestNormalisation && !sc3.latestNormalisation,
+      `waiting ${held.waiting}, claimed ${held.claimed}; normalisation ${sc3.latestNormalisation ? 'v' + sc3.latestNormalisation.version : 'none'}`));
+    const lateAnswer = await call('POST', `${urls.scanning()}/review/sheets/${abandoned[0].sheetId}`, { token: r1, body: { marks: marksOf(answers.get(byId.get(abandoned[0].sheetId)!.candidateId)!) } });
+    await ok('POST', `${urls.applications()}/admin/clock/advance`, { token: reviewer, body: { ms: 11 * 60_000 } });
+    const reclaimed = (await ok('POST', `${urls.scanning()}/review/claim`, { token: r1, body: { limit: 50 } })).sheets as { sheetId: string }[];
+    const expired = await call('POST', `${urls.scanning()}/review/sheets/${abandoned[1].sheetId}`, { token: r3, body: { marks: marksOf(answers.get(byId.get(abandoned[1].sheetId)!.candidateId)!) } });
+    checks.push(check('a sheet cannot be answered without a claim; after the lease runs out it returns to the queue and the old claim no longer counts',
+      lateAnswer.status === 409 && reclaimed.length === abandoned.length && reclaimed.every((c) => abandoned.some((a) => a.sheetId === c.sheetId)) && expired.status === 409,
+      `answer without claim ${lateAnswer.status}; ${reclaimed.length} back in the queue; expired claim ${expired.status}`));
+    for (const c of reclaimed) {
+      const res = await call('POST', `${urls.scanning()}/review/sheets/${c.sheetId}`, { token: r1, body: { marks: marksOf(answers.get(byId.get(c.sheetId)!.candidateId)!) } });
+      if (res.status === 201) stats.posted++;
+      else stats.failed.push(`${res.status}`);
+    }
+    const one = reclaimed[0].sheetId;
+    const okMarks = marksOf(answers.get(byId.get(one)!.candidateId)!);
+    const again = await call('POST', `${urls.scanning()}/review/sheets/${one}`, { token: r1, body: { marks: okMarks } });
+    const other = await call('POST', `${urls.scanning()}/review/sheets/${one}`, { token: r1, body: { marks: okMarks.map((m, i) => (i === 0 ? (m === 'A' ? 'B' : 'A') : m)) } });
+    checks.push(check('the same answer sent twice is accepted once; a different answer for a reviewed sheet is refused', again.status === 200 && again.body.already === true && other.status === 409,
+      `again ${again.status}, different ${other.status}`));
+    await waitSettled(reviewer);
+
+    const done = await ok('GET', `${urls.scanning()}/admin/review/stats`, { token: reviewer });
+    checks.push(check('every unreadable sheet was reviewed once, by a person', done.waiting === 0 && done.reviewed === U && stats.posted === U && stats.failed.length === 0,
+      `reviewed ${done.reviewed} of ${U} by ${done.reviewers} reviewers; ${stats.failed.length} failed ${stats.failed.slice(0, 2).join('; ')}`));
+    const norm = await currentNormalisation(reviewer, 'normalisation after review', true);
+    const marks = await pages<Mark>((o) => `${urls.scoring()}/admin/marks?normVersion=${norm.version}&offset=${o}&limit=10000`, 'marks', reviewer);
+    const sheets: OracleSheet[] = w.seats.map((s) => ({ candidateId: s.candidateId, applicationNo: s.applicationNo, dob: w.dob.get(s.candidateId)!, shift: s.shift, answers: answers.get(s.candidateId)! }));
+    const oracle = new Map(oracleMerit(sheets, keys).map((m) => [m.candidateId, m]));
+    const differ = marks.filter((m) => { const e = oracle.get(m.candidateId); return !e || e.rank !== m.rank || e.normalisedC !== m.normalisedC || e.rawQ !== m.rawQ; }).length;
+    checks.push(check('once review is done, normalisation runs over every sheet and equals the oracle', marks.length === w.seats.length && differ === 0, `${marks.length} marks, ${differ} differ`));
+    const now2 = (await ok('GET', `${urls.applications()}/admin/clock`)).nowMs as number;
+    const pub = await call('POST', `${urls.scoring()}/admin/publications`, { token: controller, body: { kind: 'final', announceAt: new Date(now2 + 3_600_000).toISOString(), reason: 'final result' } });
+    checks.push(check('and the result can be published', pub.status === 201, `HTTP ${pub.status}`));
     const dead = await deadLetters();
     checks.push(check('no message ended in a dead-letter queue', dead === 0, `${dead} dead letters`));
     return checks;

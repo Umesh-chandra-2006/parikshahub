@@ -60,10 +60,17 @@ export const sheets = pgTable(
     batchId: text('batch_id').notNull(),
     receivedAt: timestamp('received_at', { withTimezone: true }).notNull(),
     readAt: timestamp('read_at', { withTimezone: true }),
+    // Review by a person (scenario 8): a claim is a lease on the platform clock, so a sheet a reviewer
+    // walks away from goes back to the queue; reviewedBy is set only by the answer that read the sheet.
+    reviewClaimedBy: text('review_claimed_by'),
+    reviewClaimedUntil: timestamp('review_claimed_until', { withTimezone: true }),
+    reviewedBy: text('reviewed_by'),
+    reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
   },
   (t) => ({
     onePerShift: unique('one_sheet_per_candidate_shift').on(t.candidateId, t.shift),
     unread: index('sheets_unread').on(t.receivedAt).where(sql`status = 'received'`),
+    review: index('sheets_review').on(t.receivedAt).where(sql`status = 'needs_review'`),
   }),
 );
 

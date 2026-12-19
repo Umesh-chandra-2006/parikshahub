@@ -20,6 +20,8 @@ const STAFF: { username: string; role: Role; departmentId?: string }[] = [
   { username: 'controller', role: 'controller' },
   { username: 'finance', role: 'finance' },
   { username: 'scan-reviewer', role: 'scan_reviewer' },
+  { username: 'scan-reviewer-2', role: 'scan_reviewer' },
+  { username: 'scan-reviewer-3', role: 'scan_reviewer' },
   { username: 'subject-expert', role: 'subject_expert' },
   { username: 'helpdesk', role: 'helpdesk' },
   { username: 'department', role: 'department', departmentId: 'D01' },

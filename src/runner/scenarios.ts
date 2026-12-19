@@ -8,7 +8,7 @@ import { s10, s4, s7 } from './phase2.js';
 import { s11, s12, s13, s16 } from './phase3.js';
 import { s3, s5, s9 } from './m7.js';
 import { sRandom } from './sequences.js';
-import { s14, s15, s17, s18 } from './m8.js';
+import { s8, s14, s15, s17, s18 } from './m8.js';
 
 export type Ctx = { seed: number; scale: number; reviewer: string; log: (s: string) => void };
 export type StepCheck = { name: string; pass: boolean; detail: string };
@@ -177,7 +177,7 @@ const s2: Scenario = {
   },
 };
 
-export const SCENARIOS: Scenario[] = [s1, s2, s4, s7, s10, s11, s12, s16, s13, s9, s3, s5, sRandom, s18, s15, s17, s14];
+export const SCENARIOS: Scenario[] = [s1, s2, s4, s7, s10, s11, s12, s16, s13, s9, s3, s5, sRandom, s18, s15, s17, s14, s8];
 
 export async function runScenario(s: Scenario, seed: number, scale: number, log: (s: string) => void): Promise<{ pass: boolean; checks: StepCheck[]; invariants: Check[] }> {
   const reviewer = await login('reviewer');

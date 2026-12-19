@@ -174,7 +174,7 @@ export function answersFor(seed: number, i: number, key?: string[]): string {
   return s;
 }
 
-export type Batch = { hubId: string; batchId: string; shift: number; centreId: number; sheets: { candidateId: string; answers: string; corrupt?: boolean }[]; attendance?: 'with-batch' | 'none' };
+export type Batch = { hubId: string; batchId: string; shift: number; centreId: number; sheets: { candidateId: string; answers: string; corrupt?: boolean; unclear?: number[] }[]; attendance?: 'with-batch' | 'none' };
 
 export function makeBatches(seats: Seat[], centres: { id: number; district: number }[], answers: Map<string, string>, tag: string): Batch[] {
   const district = new Map(centres.map((c) => [c.id, c.district]));

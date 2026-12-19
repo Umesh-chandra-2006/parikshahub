@@ -23,6 +23,8 @@ import { raiseAlert } from '../../lib/alerts.js';
 import { openStore } from '../../lib/storage.js';
 import { newId } from '../../lib/trace.js';
 import { attendance, batches, conflicts, sheets, uploads } from './schema.js';
+import { sheetReadEvent } from '../../lib/event-versions.js';
+import { QUESTIONS } from '../../lib/omr.js';
 
 export async function main(): Promise<void> {
   const { db, redis } = await boot({ service: 'scanning', relay: true });
@@ -226,6 +228,84 @@ export async function main(): Promise<void> {
         openConflicts: ((await count(sql`select count(*)::int as n from conflicts where status = 'open'`))[0] as any).n,
         attendanceRecords: ((await count(sql`select count(*)::int as n from attendance`))[0] as any).n,
       });
+    }),
+  );
+
+  // ---------------------------------------------------------------- review by people (scenario 8)
+  // A sheet the machine could not read waits here. Reviewers claim a few at a time (a lease of
+  // REVIEW_LEASE_MS on the platform clock, so a sheet nobody finishes comes back), look at the
+  // image and the questions the machine found unclear, and key in what is marked. The answer is
+  // announced as sheet.read in the same transaction, exactly once per sheet.
+  const leaseMs = envInt('REVIEW_LEASE_MS', 10 * 60_000);
+  const sheetReadVersion = envInt('SHEET_READ_VERSION', 1) === 2 ? 2 : 1;
+  app.post(
+    '/review/claim',
+    requireRole('scan_reviewer', 'reviewer'),
+    h(async (req, res) => {
+      const { limit } = z.object({ limit: z.number().int().min(1).max(100).default(20) }).parse(req.body ?? {});
+      const now = clock.now().toISOString();
+      const until = new Date(clock.nowMs() + leaseMs).toISOString();
+      const rows = (await db.execute(sql`update sheets set review_claimed_by = ${req.principal!.sub}, review_claimed_until = ${until}::timestamptz
+        where id in (select id from sheets where status = 'needs_review' and (review_claimed_until is null or review_claimed_until < ${now}::timestamptz)
+          order by received_at, id limit ${limit} for update skip locked)
+        returning id as "sheetId", shift, problem`)).rows;
+      res.json({ claimedUntil: until, sheets: rows });
+    }),
+  );
+
+  app.get(
+    '/review/sheets/:id/image',
+    requireRole('scan_reviewer', 'reviewer'),
+    h(async (req, res) => {
+      const [s] = await db.select().from(sheets).where(eq(sheets.id, z.string().uuid().parse(req.params.id)));
+      if (!s) throw new HttpError(404, 'no such sheet');
+      res.type('image/png').send(await store.get(s.imageKey));
+    }),
+  );
+
+  const Marks = z.array(z.string().regex(/^A?B?C?D?$/)).length(QUESTIONS);
+  app.post(
+    '/review/sheets/:id',
+    requireRole('scan_reviewer', 'reviewer'),
+    h(async (req, res) => {
+      const id = z.string().uuid().parse(req.params.id);
+      const marks = Marks.parse((req.body as { marks?: unknown }).marks);
+      const answers = marks.map((m) => (m.length === 0 ? '-' : m.length === 1 ? m : '*')).join('');
+      const me = req.principal!.sub;
+      const out = await db.transaction(async (tx) => {
+        const [u] = await tx.update(sheets)
+          .set({ status: 'read', answers, reviewedBy: me, reviewedAt: clock.now(), readAt: clock.now(), reviewClaimedUntil: null })
+          .where(and(eq(sheets.id, id), eq(sheets.status, 'needs_review'), eq(sheets.reviewClaimedBy, me), sql`${sheets.reviewClaimedUntil} >= ${clock.now().toISOString()}::timestamptz`))
+          .returning();
+        if (u) {
+          const ev = sheetReadEvent(sheetReadVersion, { sheetId: id, candidateId: u.candidateId, shift: u.shift, imageKey: u.imageKey, sha256: u.sha256, answers, marks });
+          await emit(tx, makeEvent('sheet.read', ev.version, id, 1, ev.payload));
+          return { status: 201, body: { sheetId: id, read: true } };
+        }
+        const [s] = await tx.select().from(sheets).where(eq(sheets.id, id));
+        if (!s) return { status: 404, body: { error: 'no such sheet' } };
+        // The same answer again (a retry) is accepted and changes nothing; a different one is refused.
+        if (s.status === 'read' && s.reviewedBy && s.answers === answers) return { status: 200, body: { sheetId: id, read: true, already: true } };
+        if (s.status === 'read') return { status: 409, body: { error: 'this sheet was already reviewed with different answers' } };
+        return { status: 409, body: { error: 'claim the sheet first (or your claim has expired)' } };
+      });
+      res.status(out.status).json(out.body);
+    }),
+  );
+
+  // Progress of the review queue.
+  app.get(
+    '/admin/review/stats',
+    requireRole('scan_reviewer', 'reviewer', 'controller'),
+    h(async (_req, res) => {
+      const now = clock.now().toISOString();
+      const r = (await db.execute(sql`select
+        count(*) filter (where status = 'needs_review')::int as waiting,
+        count(*) filter (where status = 'needs_review' and review_claimed_until >= ${now}::timestamptz)::int as claimed,
+        count(*) filter (where reviewed_by is not null)::int as reviewed,
+        count(distinct reviewed_by)::int as reviewers
+        from sheets`)).rows[0];
+      res.json(r);
     }),
   );
 
