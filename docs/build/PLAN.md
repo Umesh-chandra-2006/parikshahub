@@ -170,3 +170,8 @@ A plain **control room** page shows queue depths, worker health, invariant statu
 14. **Deployment uses a Cloudflare quick tunnel** (free, no account) from the owner's machine; its URL changes on restart.
 15. **Phase 2 closed with tag `v1-minimum` on b0b91fa** (Sat 19 Dec, about 14:30 IST), ahead of the freeze. Phase 3 starts from there.
 16. **Compose builds the shared image once** (applications and runner carry `build:`), after parallel builds broke the owner's Docker host.
+17. **Results lookups moved to the read model (M6).** The web front end reads `/results/me` and QR checks from the results service; scoring's `/scores/me` stays for staff checks.
+18. **Containers run with `init: true`** so a process can really kill itself (PID 1 ignores its own SIGKILL); every fault scenario checks a boot counter.
+19. **Scenario 13 defaults to 20,000 recipients in CI**; 9 lakh is a workflow_dispatch input (`scale13`), which at 100 SMS a second takes at least 2.5 hours.
+20. **Random sequences are scenario 19** in the runner (4 fast-check runs of 4 to 8 steps at 600 candidates in CI).
+21. **Scenario 3 at reduced scale** cancels the centre whose candidate count is closest to 3% of the world (900 at 30,000, the CI default).
