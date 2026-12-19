@@ -7,7 +7,6 @@
 import fc from 'fast-check';
 import { call, control, login, ok, urls } from './api.js';
 import { resetWorld, seedWorld, waitSettled } from './platform.js';
-import { makeCentres } from './world.js';
 import { allSeats, answersFor, makeBatches, makeKey, publishAllocation, type Batch } from './phase2.js';
 import type { Scenario, StepCheck } from './scenarios.js';
 
@@ -58,14 +57,13 @@ export const sRandom: Scenario = {
       fc.asyncProperty(fc.array(action, { minLength: 4, maxLength: 8 }), async (actions) => {
         runNo++;
         await resetWorld(reviewer);
-        await seedWorld(reviewer, seed + runNo, scale, () => {});
+        const { world } = await seedWorld(reviewer, seed + runNo, scale, () => {});
         await publishAllocation(reviewer, () => {});
         const keyVersion: Record<number, number> = {};
         for (const shift of [0, 1, 2]) {
           await ok('POST', `${urls.scoring()}/admin/keys`, { token: expert, body: { shift, kind: 'provisional', items: makeKey(seed, shift), reason: 'provisional key' } });
           keyVersion[shift] = 1;
         }
-        const world = makeCentres(seed + runNo, scale);
         const uploaded: Batch[] = [];
         log(`  run ${runNo}: ${actions.map((a) => a.a).join(', ')}`);
         for (const [k, act] of actions.entries()) {

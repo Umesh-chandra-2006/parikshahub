@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import { call, login, ok, urls, waitFor } from './api.js';
 import { alerts, holdDown, release, resetWorld, seedWorld, waitSettled } from './platform.js';
-import { makeApplicants, makeCentres } from './world.js';
+import { makeApplicants } from './world.js';
 import { oracleMerit, oracleRaw, type OracleSheet } from './oracle.js';
 import { allSeats, answersFor, makeBatches, makeKey, publicCandidates, publishAllocation, uploadAll, type Person, type Seat } from './phase2.js';
 import type { Ctx, Scenario, StepCheck } from './scenarios.js';
@@ -25,10 +25,9 @@ type World = {
 /** Seeds k public candidates (with logins) plus scale - k bulk applicants, and publishes the allocation. */
 export async function seatedWorld({ seed, scale, reviewer, log }: Ctx, k: number, tag: string, parallel = 1): Promise<World> {
   const people = k > 0 ? await publicCandidates(k, tag, parallel) : [];
-  await seedWorld(reviewer, seed, scale - k, log, k);
+  const { world } = await seedWorld(reviewer, seed, scale - k, log, k);
   await publishAllocation(reviewer, log);
   const seats = await allSeats(reviewer);
-  const world = makeCentres(seed, scale - k);
   const bulk = makeApplicants(seed, world, scale - k, 0, scale - k);
   const dob = new Map<string, string>();
   for (const s of seats) {

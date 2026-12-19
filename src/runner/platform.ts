@@ -64,7 +64,7 @@ export async function resetWorld(reviewer: string): Promise<void> {
   await purge(); // anything a relay published during the reset
 }
 
-export type Seeded = { applicants: number; waived: number; challan: number };
+export type Seeded = { applicants: number; waived: number; challan: number; world: ReturnType<typeof makeCentres> };
 
 /**
  * Loads centres and `n` applicants through the public bulk APIs, pays the
@@ -99,7 +99,7 @@ export async function seedWorld(reviewer: string, seed: number, n: number, log: 
     1_800_000,
     1000,
   );
-  return { applicants: n, waived, challan };
+  return { applicants: n, waived, challan, world };
 }
 
 export async function healthy(which: readonly Component[] = Object.keys(urls) as Component[]): Promise<string[]> {

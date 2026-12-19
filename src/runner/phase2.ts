@@ -6,7 +6,7 @@
 import { PNG } from 'pngjs';
 import { call, control, login, ok, urls, waitFor } from './api.js';
 import { seedWorld, waitSettled } from './platform.js';
-import { makeApplicants, makeCentres, rng } from './world.js';
+import { makeApplicants, rng } from './world.js';
 import { oracleChangedQuestions, oracleMerit, oracleRaw, type OracleSheet } from './oracle.js';
 import type { Scenario, StepCheck } from './scenarios.js';
 
@@ -210,10 +210,9 @@ export const s7: Scenario = {
   needs: ['applications', 'payments', 'allocation', 'scanning', 'hub'],
   async run({ seed, scale, reviewer, log }) {
     const checks: StepCheck[] = [];
-    await seedWorld(reviewer, seed, scale, log);
+    const { world } = await seedWorld(reviewer, seed, scale, log);
     await publishAllocation(reviewer, log);
     const seats = await allSeats(reviewer);
-    const world = makeCentres(seed, scale);
     const answers = new Map(seats.map((s, i) => [s.candidateId, answersFor(seed, i)]));
     const batches = makeBatches(seats, world.centres, answers, 'S7').sort((a, b) => b.sheets.length - a.sheets.length);
     const [broken, twice, ...rest] = batches;
@@ -281,10 +280,9 @@ export const s10: Scenario = {
     const expert = await login('subject-expert');
     const controller = await login('controller');
     const people = await publicCandidates(2, 'Scorer');
-    await seedWorld(reviewer, seed, scale - people.length, log, people.length);
+    const { world } = await seedWorld(reviewer, seed, scale - people.length, log, people.length);
     await publishAllocation(reviewer, log);
     const seats = await allSeats(reviewer);
-    const world = makeCentres(seed, scale - people.length);
     const keys1: Record<number, string[]> = { 0: makeKey(seed, 0), 1: makeKey(seed, 1), 2: makeKey(seed, 2) };
 
     // The revised shift is candidate A's, and A's answers touch every change.
@@ -435,12 +433,11 @@ export async function seedDemo(reviewer: string, n: number, log: (s: string) => 
     body: { name: 'Demo Candidate', dob: '2000-02-29', phone: '9000000001', prefs: [1, 2, 3], feeWaiver: true, password },
   });
   await ok('PUT', `${urls.applications()}/candidates/me/photo`, { token: demo.token, raw: photo(seed), headers: { 'content-type': 'image/png' } });
-  await seedWorld(reviewer, seed, n - 1, log, 1);
+  const { world } = await seedWorld(reviewer, seed, n - 1, log, 1);
   await publishAllocation(reviewer, log);
   await waitSettled(reviewer);
   await ok('POST', `${urls.admitCards()}/admin/cards/release`, { token: reviewer });
   const seats = await allSeats(reviewer);
-  const world = makeCentres(seed, n - 1);
   const keys = { 0: makeKey(seed, 0), 1: makeKey(seed, 1), 2: makeKey(seed, 2) } as Record<number, string[]>;
   const expert = await login('subject-expert');
   for (const shift of [0, 1, 2]) {
