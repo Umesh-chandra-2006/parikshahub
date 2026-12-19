@@ -1,6 +1,6 @@
 # ParikshaHub: solution document
 
-Status: **draft, Phase 1 (modules M0 to M2)**. Each section grows with the build. Scenario results are in the table near the end, and every number there is a measured one with its scale.
+Status: **draft, Phase 1 (modules M0 to M2) complete**. Each section grows with the build. Scenario results are in the table near the end, and every number there is a measured one with its scale.
 
 ## 1. Requirements derived from the brief
 
@@ -96,8 +96,9 @@ Every number here comes from a run of the scenario runner. Nothing is copied fro
 
 | Scenario | Status | Scale | Seed | Where measured |
 |---|---|---|---|---|
-| 1 | not yet run | | | |
-| 2 | not yet run | | | |
+| 1 | **PASS** | 20 applicants paying at once | 42 | CI run 50453040030, commit 5788f53 |
+| 2 | **PASS** | 900,000 applicants, 450 centres, 30 districts (publish run 20 s, verify run 19 s, identical hashes) | 42 | CI run 50453040030, commit 5788f53 |
+| 3 to 18 | not built yet | | | |
 
 ## 7. Known bugs and limitations
 

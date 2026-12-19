@@ -2,7 +2,7 @@
 
 A platform that takes a state recruitment exam from application to final selection: fees, centre allocation, admit cards, answer-sheet scanning, scoring, answer-key objections, result publication and notifications. It is built to keep ten invariants true through retries, crashes, duplicates and reordering.
 
-> **Status: Phase 1 (modules M0 to M2) built:** applications, payments with a gateway simulator, and allocation. Later modules are not built yet. [docs/build/PROGRESS.md](docs/build/PROGRESS.md) records what is proven by a passing test, with the commit, scale and seed.
+> **Status: Phase 1 (modules M0 to M2) built and passing:** applications, payments with a gateway simulator, and allocation. Scenario 1 and scenario 2 (at 9 lakh) pass in CI from a clean clone. Later modules are not built yet. [docs/build/PROGRESS.md](docs/build/PROGRESS.md) records what is proven by a passing test, with the commit, scale and seed.
 
 ## Quick start
 
@@ -44,7 +44,9 @@ docker compose restart payments
 
 ### Memory
 
-Every container has a memory limit, and the full stack is sized to fit a 3.6 GB Docker host. The measured figure will be recorded here from `docker stats` once the stack has run.
+Every container has a memory limit, and the full stack is sized to fit a 3.6 GB Docker host. The limits add up to about 2.8 GB.
+
+Measured with `docker stats` right after the 9-lakh allocation scenario in CI: about **580 MiB in use at rest**. That breaks down as Postgres 173 MiB, RabbitMQ 161 MiB, MinIO 62 MiB, Redis 4 MiB, and each Node process 22 to 34 MiB. Peak use during a run has not been measured yet.
 
 ## Demo logins
 

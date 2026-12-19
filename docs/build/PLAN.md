@@ -154,4 +154,11 @@ A plain **control room** page shows queue depths, worker health, invariant statu
 
 ## Changes to this plan
 
-None yet.
+1. **Payments decision 11 refined:** the gateway's status query is the record that moves money. Callbacks and time-outs only trigger a recheck. A callback that keeps disagreeing with the status query after 4 rechecks goes to finance (`needs_finance`, an event and an alert).
+2. **Allocation eligibility:** only applicants with a settled fee (paid, challan or waiver) are allocated.
+3. **Batch events** (`applications.imported`, `fees.settled`, up to 1,000 applicants each) for bulk loads, so 9 lakh applicants do not need 9 lakh consumer transactions.
+4. **Every scenario starts from a reset world** (queues purged, service data emptied, sequences restarted, clock back to real time), so a seed reproduces the same data and hashes.
+5. **MinIO image:** `minio/minio` is no longer on Docker Hub. The stack uses Chainguard's MinIO, pinned by digest.
+6. **Memory:** every container has a limit, sized for the owner's 3.6 GB Docker host. Compose profiles `m1` and `m2` start one module alone, and the committed `.env` makes a plain `up` start everything.
+7. **Deployment:** no cloud server. The platform runs on the owner's machine, with a public URL through a tunnel, set up by one script (Phase 2).
+8. **GitHub Actions is the grader of record** for full-stack and full-scale runs, because local Docker is unreliable on the owner's machine.

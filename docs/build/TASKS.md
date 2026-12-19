@@ -8,13 +8,11 @@ Status: `todo`, `doing`, `done`, `blocked`. "done" means proven by a passing tes
 - done: initial commit, owner's answers recorded (see PROGRESS "Decisions")
 
 ## Phase 1
-- done (written, typechecks, unit tests pass): M0 foundation: compose with memory limits and profiles, one image, a database and role per service, outbox/inbox library, retry and dead-letter queues, clock, trace IDs, dev-key guard, CI
-- doing: M0 clean-clone start in CI (`docker compose up --wait`): first two CI runs failed at platform start, being fixed
-- done (written): M1 applications, payments, payment-reconciler, gateway simulator
-- todo: M1 scenario 1 passing
-- done (written; algorithm unit and property tests pass): M2 allocation service and allocation-worker
-- todo: M2 scenario 2 passing at 9 lakh in CI
-- todo: measured minimum memory in README
+- done: M0 foundation: compose with memory limits and profiles, one image, a database and role per service, outbox/inbox library, retry and dead-letter queues, clock, trace IDs, dev-key guard, CI (clean-clone start proven in CI at 5788f53)
+- done: M1 applications, payments, payment-reconciler, gateway simulator: scenario 1 PASS (scale 20, seed 42, 5788f53)
+- done: M2 allocation service and allocation-worker: scenario 2 PASS at 900,000 (seed 42, 5788f53)
+- done: memory measured at rest after the 9-lakh run (about 580 MiB total); peak during a run still to measure
+- todo: measure peak memory during scenario 2 (sample docker stats while it runs)
 
 ## Phase 2 (tag `v1-minimum`)
 - todo: M3 admit cards and QR: scenario 4 (needs seat events from allocation, MinIO bucket, pdfkit, qrcode)

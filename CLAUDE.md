@@ -27,14 +27,27 @@ Read this, `docs/build/` and `git log` before changing anything. The assessment 
 9. Every candidate is notified through at least one channel; nobody gets the same notification twice on one channel.
 10. No one sees another candidate's personal details, photo or answer sheet.
 
-## Commands (planned; update when they exist)
+## Commands
 
 ```
-docker compose up
-docker compose run --rm runner test
+docker compose up -d --wait                       # everything (.env sets COMPOSE_PROFILES=all)
+COMPOSE_PROFILES=m1 docker compose up -d          # one module plus data stores (m1, m2)
+docker compose run --rm runner test               # vitest unit + property tests inside the image
 docker compose run --rm runner scenario <n|all> --seed <seed> [--scale <n>]
-docker compose run --rm runner load
+docker compose run --rm runner seed-demo
+npm run db:generate                               # after changing any src/services/*/schema.ts
+npx tsc --noEmit && npx vitest run                # local checks without Docker
 ```
+
+Code map: `src/lib` shared plumbing (outbox, bus, clock, auth, http), `src/services/<svc>` one folder per
+service (schema.ts, main.ts), `src/workers` workers (each belongs to one service and uses only its DB),
+`src/simulators` fakes of external systems, `src/runner` scenario runner and invariant checks,
+`drizzle/<svc>` generated migrations, `tests/unit` vitest.
+
+Local Docker on the owner's machine is unreliable (the engine dies during image pulls). GitHub Actions
+is the grader of record: `.github/workflows/ci.yml` runs every finished scenario from a clean clone and
+publishes each step's PASS/FAIL summary as a public annotation (readable without logging in through
+`https://api.github.com/repos/Umesh-chandra-2006/parikshahub/check-runs/<job id>/annotations`).
 
 ## Working rules
 
