@@ -109,6 +109,34 @@ jobs:
         if: failure()
         run: bash scripts/ci-logs.sh
 
+  # Phase 4 (M8) scenarios, on their own machine so the quick job stays within its time limit.
+  scenarios-m8:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      APP_ENV: ci
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the one image
+        run: docker compose build
+      - name: Start the whole platform (one command)
+        id: up
+        run: |
+          set -o pipefail
+          docker compose up -d --wait 2>&1 | tee up.log || {
+            echo "::error::compose up failed: $(tail -c 3000 up.log | tr -d '\r' | tr '\n' '|')"; exit 1; }
+      - name: Scenario 18 (merit list deleted, rebuilt from history; trace and replay)
+        if: always() && steps.up.outcome == 'success'
+        run: bash scripts/ci-step.sh scenario-18 docker compose run --rm runner scenario 18 --seed 42
+      - name: Memory used by each container
+        if: always()
+        run: |
+          docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' | tee mem.txt
+          echo "::notice title=memory per container (M8 scenarios)::$(tr '\n' '|' < mem.txt)"
+      - name: Logs on failure
+        if: failure()
+        run: bash scripts/ci-logs.sh
+
   scenario-2-full:
     runs-on: ubuntu-latest
     timeout-minutes: 120

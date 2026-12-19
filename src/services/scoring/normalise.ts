@@ -112,12 +112,7 @@ async function run(conn: pg.PoolClient, fetchMeritData: Parameters<typeof maybeN
     }
     await conn.query('close marks_in');
     // Merit: normalised marks, then fewer wrong answers, then earlier date of birth, then application number.
-    await conn.query(
-      `update marks m set rank = r.rank from (select candidate_id, row_number() over
-         (order by normalised_c desc, wrong asc, dob asc, application_no asc) as rank from marks where norm_version = $1) r
-       where m.norm_version = $1 and m.candidate_id = r.candidate_id`,
-      [version],
-    );
+    await conn.query(rankSql, [version]);
     const { merit } = await one(meritHashSql, [version]);
     await conn.query('update normalisations set merit_hash = $1 where version = $2', [merit, version]);
     const batches = Math.ceil(all.n / MARKS_BATCH);
@@ -150,6 +145,11 @@ async function run(conn: pg.PoolClient, fetchMeritData: Parameters<typeof maybeN
     throw e;
   }
 }
+
+/** Merit order: normalised marks, then fewer wrong answers, then earlier date of birth, then application number. */
+export const rankSql = `update marks m set rank = r.rank from (select candidate_id, row_number() over
+    (order by normalised_c desc, wrong asc, dob asc, application_no asc) as rank from marks where norm_version = $1) r
+  where m.norm_version = $1 and m.candidate_id = r.candidate_id`;
 
 export const meritHashSql = `select encode(sha256(convert_to(coalesce(string_agg(rank || ':' || application_no || ':' || normalised_c, ',' order by rank), ''), 'UTF8')), 'hex') as merit
   from marks where norm_version = $1`;

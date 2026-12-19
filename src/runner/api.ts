@@ -12,6 +12,7 @@ export const urls = {
   scoring: () => env('SCORING_URL', 'http://localhost:8086'),
   results: () => env('RESULTS_URL', 'http://localhost:8087'),
   notifications: () => env('NOTIFICATIONS_URL', 'http://localhost:8088'),
+  audit: () => env('AUDIT_URL', 'http://localhost:8089'),
   smsSim: () => env('SMS_SIM_URL', 'http://localhost:8092'),
   whatsappSim: () => env('WHATSAPP_SIM_URL', 'http://localhost:8093'),
   departmentSim: () => env('DEPARTMENT_SIM_URL', 'http://localhost:8094'),
@@ -20,7 +21,7 @@ export const urls = {
 };
 export type Component = keyof typeof urls;
 /** Services with a database, an outbox and the admin reset. */
-export const SERVICES = ['applications', 'payments', 'allocation', 'admitCards', 'scanning', 'scoring', 'results', 'notifications'] as const;
+export const SERVICES = ['applications', 'payments', 'allocation', 'admitCards', 'scanning', 'scoring', 'results', 'notifications', 'audit'] as const;
 
 export type Res<T = any> = { status: number; body: T };
 

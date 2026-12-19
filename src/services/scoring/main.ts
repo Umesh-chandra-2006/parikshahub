@@ -12,12 +12,14 @@
 import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { boot } from '../../lib/service.js';
-import { envInt } from '../../lib/config.js';
+import { env, envInt } from '../../lib/config.js';
+import { serviceToken } from '../../lib/auth.js';
+import { raiseAlert } from '../../lib/alerts.js';
 import { finishApp, h, HttpError, listen, makeApp, requireRole } from '../../lib/http.js';
 import { clock } from '../../lib/clock.js';
 import { makeEvent } from '../../lib/envelope.js';
 import { emit } from '../../lib/outbox.js';
-import { addAdminRoutes, addFaultRoutes } from '../../lib/admin.js';
+import { addAdminRoutes, addFaultRoutes, resetAllowed } from '../../lib/admin.js';
 import { currentTrace } from '../../lib/trace.js';
 import { QUESTIONS } from '../../lib/omr.js';
 import { keys, marks, normalisations, objectionDecisions, objections, publications, scores, sheets } from './schema.js';
@@ -26,6 +28,7 @@ import { firstTime } from '../../lib/outbox.js';
 import { newId } from '../../lib/trace.js';
 import { DROPPED, explainChange } from './rules.js';
 import { currentInputs, meritHashSql } from './normalise.js';
+import { rebuildMerit } from './rebuild.js';
 
 const JOB = 500;
 const SHIFT_LOCK = 7400;
@@ -268,6 +271,58 @@ export async function main(): Promise<void> {
         invariant6: { applicable: pubs.length > 0, ok: zero(inv6, ['publications']), checks: inv6 },
         invariant7: { applicable: pubs.length > 0, ok: zero(inv7), checks: inv7 },
       });
+    }),
+  );
+
+  // ---------------------------------------------------------------- merit list rebuild (scenario 18)
+  const sessionKey = env('SESSION_KEY');
+  const auditUrl = env('AUDIT_URL', 'http://audit:8080');
+  const applicationsUrl = env('APPLICATIONS_URL', 'http://applications:8080');
+  const asService = () => ({ authorization: `Bearer ${serviceToken(sessionKey, 'scoring')}`, 'x-trace-id': currentTrace().traceId });
+
+  /** Every event of the given types the audit service holds, oldest first, through its public history API. */
+  async function history(types: string, aggregateId?: string) {
+    const out: { type: string; payload: any }[] = [];
+    for (let after = 0; ; ) {
+      const r = await fetch(`${auditUrl}/admin/history?types=${types}&after=${after}&limit=500${aggregateId ? `&aggregateId=${encodeURIComponent(aggregateId)}` : ''}`, { headers: asService(), signal: AbortSignal.timeout(60_000) });
+      if (!r.ok) throw new HttpError(502, `audit history: HTTP ${r.status}`);
+      const page = (await r.json()) as { events: { type: string; payload: any }[]; last: number };
+      out.push(...page.events);
+      if (page.events.length < 500) return out;
+      after = page.last;
+    }
+  }
+  async function fetchMeritData(ids: string[]) {
+    const r = await fetch(`${applicationsUrl}/internal/merit-data`, { method: 'POST', headers: { ...asService(), 'content-type': 'application/json' }, body: JSON.stringify({ candidateIds: ids }), signal: AbortSignal.timeout(30_000) });
+    if (!r.ok) throw new HttpError(502, `applications merit-data: HTTP ${r.status}`);
+    return ((await r.json()) as { candidates: { candidateId: string; applicationNo: string; dob: string }[] }).candidates;
+  }
+
+  // The fault of scenario 18: the merit list (normalised marks and ranks) of one normalisation version is deleted.
+  app.delete(
+    '/admin/faults/merit/:normVersion',
+    requireRole('reviewer'),
+    h(async (req, res) => {
+      if (!resetAllowed()) throw new HttpError(403, 'fault injection is disabled here');
+      const v = z.coerce.number().int().min(1).parse(req.params.normVersion);
+      const r = await pool.query('delete from marks where norm_version = $1', [v]);
+      res.json({ normVersion: v, deleted: r.rowCount });
+    }),
+  );
+
+  // Rebuild a merit list from history (see rebuild.ts). If the list still exists, the rebuilt one is only
+  // compared with the published hash. A rebuilt list that does not match is never written, and raises an alert.
+  app.post(
+    '/admin/merit/rebuild',
+    requireRole('reviewer', 'controller'),
+    h(async (req, res) => {
+      const { normVersion } = z.object({ normVersion: z.number().int().min(1) }).parse(req.body);
+      const started = process.hrtime.bigint();
+      const out = await rebuildMerit(pool, normVersion, history, fetchMeritData).catch((e) => {
+        throw new HttpError((e as { status?: number }).status ?? 500, (e as Error).message);
+      });
+      if (!out.matches) await raiseAlert('merit-rebuild-mismatch', { normVersion, published: out.publishedHash, rebuilt: out.rebuiltHash });
+      res.status(out.matches ? 200 : 409).json({ ...out, ms: Number((process.hrtime.bigint() - started) / 1_000_000n) });
     }),
   );
 

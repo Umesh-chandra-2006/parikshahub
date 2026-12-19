@@ -19,6 +19,7 @@ const SERVICES: Record<string, string> = {
   scanning: 'SCANNING_URL',
   scoring: 'SCORING_URL',
   results: 'RESULTS_URL',
+  audit: 'AUDIT_URL',
   notifications: 'NOTIFICATIONS_URL',
 };
 

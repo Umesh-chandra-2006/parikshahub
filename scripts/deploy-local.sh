@@ -28,7 +28,7 @@ docker info >/dev/null 2>&1 || { echo "Docker is not running: start Docker Deskt
 rand() { head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32; }
 KEYS="SESSION_KEY CONTROL_TOKEN GATEWAY_WEBHOOK_KEY QR_SIGNING_KEY HUB_KEY RABBIT_PASS MINIO_PASS PG_SUPERUSER_PASS
   PG_PASS_APPLICATIONS PG_PASS_PAYMENTS PG_PASS_ALLOCATION PG_PASS_ADMIT_CARDS PG_PASS_SCANNING PG_PASS_SCORING
-  PG_PASS_RESULTS PG_PASS_NOTIFICATIONS VENDOR_KEY_SMS VENDOR_KEY_WHATSAPP DEPT_KEY_D01"
+  PG_PASS_RESULTS PG_PASS_NOTIFICATIONS PG_PASS_AUDIT VENDOR_KEY_SMS VENDOR_KEY_WHATSAPP DEPT_KEY_D01"
 if [ ! -f "$ENVF" ]; then
   echo "Creating $ENVF with new random secrets"
   { echo "APP_ENV=demo"; echo "DEMO_RESET_ENABLED=true"; echo "DEMO_PASSWORD=pariksha-demo-2026"; } > "$ENVF"
@@ -42,6 +42,22 @@ if [ "${1:-}" = "--fresh" ]; then
   echo "Deleting this project's containers and data volumes"
   "${TDC[@]}" down -v
 fi
+
+# init.sh creates the logins only when the Postgres volume is new, so a login added
+# (or a password generated) later is made to match this file here, on every run.
+echo "Making every service's database login match $ENVF"
+"${DC[@]}" up -d --wait postgres
+for svc in applications payments allocation admit_cards scanning scoring results notifications audit; do
+  var="PG_PASS_$(echo "$svc" | tr '[:lower:]' '[:upper:]')"
+  pass=$(grep "^$var=" "$ENVF" | cut -d= -f2-)
+  psql() { "${DC[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d postgres -tA "$@"; }
+  psql -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '$svc') THEN CREATE ROLE $svc LOGIN CONNECTION LIMIT 30; END IF; END \$\$;" >/dev/null
+  psql -c "ALTER ROLE $svc PASSWORD '$pass';" >/dev/null
+  if [ "$(psql -c "SELECT 1 FROM pg_database WHERE datname = '$svc'")" != "1" ]; then
+    psql -c "CREATE DATABASE $svc OWNER $svc;" >/dev/null
+    psql -c "REVOKE ALL ON DATABASE $svc FROM PUBLIC; GRANT CONNECT ON DATABASE $svc TO $svc;" >/dev/null
+  fi
+done
 
 echo "Building and starting the platform"
 "${DC[@]}" up -d --build --wait

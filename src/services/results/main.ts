@@ -7,6 +7,7 @@
 // clock, read fresh on every request) and only once every mark of its
 // normalisation has arrived; never part of a result.
 import { createHash } from 'node:crypto';
+import { z } from 'zod';
 import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import { boot } from '../../lib/service.js';
 import { env, envInt } from '../../lib/config.js';
@@ -19,7 +20,7 @@ import { EnvelopeSchema, type Envelope } from '../../lib/envelope.js';
 import { log } from '../../lib/log.js';
 import { explainChange } from '../../lib/marking.js';
 import { cards, keys, marks, normalisations, publications } from './schema.js';
-import { project, PROJECTED_TYPES } from './project.js';
+import { ALL_TYPES, project, PROJECTED_TYPES } from './project.js';
 
 export const CONSUMER = 'results.projector';
 
@@ -31,6 +32,7 @@ export async function main(): Promise<void> {
     'admit-cards': env('ADMIT_CARDS_URL', 'http://admit-cards:8080'),
     scoring: env('SCORING_URL', 'http://scoring:8080'),
   };
+  const auditUrl = env('AUDIT_URL', 'http://audit:8080');
 
   /** Normalisation versions whose every mark batch has arrived. */
   async function completeVersions(): Promise<Set<number>> {
@@ -136,7 +138,7 @@ export async function main(): Promise<void> {
       const out = [];
       for (const p of pubs) {
         const { n } = (await db.execute(sql`select count(*)::int as n from marks where norm_version = ${p.normVersion}`)).rows[0] as { n: number };
-        out.push({ revision: p.revision, kind: p.kind, normVersion: p.normVersion, announceAt: p.announceAt, pastMinute: p.announceAt.getTime() <= now,
+        out.push({ revision: p.revision, kind: p.kind, normVersion: p.normVersion, meritHash: p.meritHash, reason: p.reason, announceAt: p.announceAt, pastMinute: p.announceAt.getTime() <= now,
           marksComplete: complete.has(p.normVersion), marks: n, visibleToCandidates: p.announceAt.getTime() <= now && complete.has(p.normVersion) ? n : 0 });
       }
       const c = (await db.execute(sql`select count(*) filter (where issued and not superseded)::int as valid,
@@ -161,22 +163,27 @@ export async function main(): Promise<void> {
     }),
   );
 
-  // Throw the read model away and rebuild it from the producers' event history
-  // (their public /admin/events API). Safe while live events keep arriving:
-  // every effect is idempotent and order-independent.
+  // Throw the read model away and rebuild it from event history: the producers' own
+  // (their public /admin/events API), or with ?source=audit the audit service's copy
+  // of every event. Safe while live events keep arriving: every effect is idempotent
+  // and order-independent.
   app.post(
     '/admin/results/rebuild',
     requireRole('reviewer'),
-    h(async (_req, res) => {
+    h(async (req, res) => {
+      const source = z.enum(['producers', 'audit']).default('producers').parse(req.query.source);
       const started = process.hrtime.bigint();
       await db.transaction(async (tx) => {
         await tx.execute(sql`truncate table cards, keys, normalisations, mark_batches, marks, publications`);
         await tx.execute(sql`delete from inbox where consumer = ${CONSUMER}`);
       });
       const applied: Record<string, number> = {};
-      for (const [producer, types] of Object.entries(PROJECTED_TYPES) as [keyof typeof PROJECTED_TYPES, readonly string[]][]) {
+      const sources: [string, readonly string[]][] = source === 'audit'
+        ? [[`${auditUrl}/admin/history`, ALL_TYPES]]
+        : (Object.entries(PROJECTED_TYPES) as [keyof typeof PROJECTED_TYPES, readonly string[]][]).map(([p, t]) => [`${producers[p]}/admin/events`, t]);
+      for (const [producer, types] of sources) {
         for (let after = 0; ; ) {
-          const r = await fetch(`${producers[producer]}/admin/events?types=${types.join(',')}&after=${after}&limit=500`, {
+          const r = await fetch(`${producer}?types=${types.join(',')}&after=${after}&limit=500`, {
             headers: { authorization: `Bearer ${serviceToken(sessionKey, 'results')}` },
             signal: AbortSignal.timeout(60_000),
           });
@@ -194,7 +201,7 @@ export async function main(): Promise<void> {
         }
       }
       log.info('results read model rebuilt', { applied, ms: Number((process.hrtime.bigint() - started) / 1_000_000n) });
-      res.json({ applied, ms: Number((process.hrtime.bigint() - started) / 1_000_000n) });
+      res.json({ source, applied, ms: Number((process.hrtime.bigint() - started) / 1_000_000n) });
     }),
   );
 

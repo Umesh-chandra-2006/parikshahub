@@ -81,6 +81,7 @@ services:
       PG_PASS_SCORING: ${PG_PASS_SCORING:-dev-only-scoring}
       PG_PASS_RESULTS: ${PG_PASS_RESULTS:-dev-only-results}
       PG_PASS_NOTIFICATIONS: ${PG_PASS_NOTIFICATIONS:-dev-only-notifications}
+      PG_PASS_AUDIT: ${PG_PASS_AUDIT:-dev-only-audit}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./infra/postgres/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
@@ -262,6 +263,8 @@ services:
     environment:
       <<: *app-env
       DATABASE_URL: postgres://scoring:${PG_PASS_SCORING:-dev-only-scoring}@postgres:5432/scoring
+      APPLICATIONS_URL: http://applications:8080
+      AUDIT_URL: http://audit:8080
     ports: ["8086:8080"]
 
   scoring-worker:
@@ -286,6 +289,7 @@ services:
     environment:
       <<: *app-env
       DATABASE_URL: postgres://results:${PG_PASS_RESULTS:-dev-only-results}@postgres:5432/results
+      AUDIT_URL: http://audit:8080
       SCORING_URL: http://scoring:8080
       ADMIT_CARDS_URL: http://admit-cards:8080
     ports: ["8087:8080"]
@@ -300,6 +304,20 @@ services:
       NODE_OPTIONS: --max-old-space-size=112
       DATABASE_URL: postgres://results:${PG_PASS_RESULTS:-dev-only-results}@postgres:5432/results
     healthcheck: { disable: true }
+
+  # ---------- module 8: audit ----------
+  # An append-only copy of every event (its own database): trace lookup by ID
+  # across services, history for rebuilding lost data, and replay to one queue.
+  audit:
+    <<: *app
+    profiles: [all, m1, m2, m3, m4, m5, m6, m7, m8]
+    command: ["audit"]
+    mem_limit: 160m
+    environment:
+      <<: *app-env
+      NODE_OPTIONS: --max-old-space-size=112
+      DATABASE_URL: postgres://audit:${PG_PASS_AUDIT:-dev-only-audit}@postgres:5432/audit
+    ports: ["8089:8080"]
 
   # ---------- module 7: notifications ----------
   # Rates, receipt windows and the 30-minute deadline are configuration (docs/solution.md, decisions 1 to 3).
@@ -397,6 +415,7 @@ services:
       SCANNING_URL: http://scanning:8080
       SCORING_URL: http://scoring:8080
       RESULTS_URL: http://results:8080
+      AUDIT_URL: http://audit:8080
       NOTIFICATIONS_URL: http://notifications:8080
       RABBIT_API_URL: http://rabbitmq:15672
       RABBIT_PASS: ${RABBIT_PASS:-dev-only-rabbit}
@@ -423,6 +442,7 @@ services:
       SCANNING_URL: http://scanning:8080
       SCORING_URL: http://scoring:8080
       RESULTS_URL: http://results:8080
+      AUDIT_URL: http://audit:8080
       NOTIFICATIONS_URL: http://notifications:8080
       SMS_SIM_URL: http://sms-sim:8080
       WHATSAPP_SIM_URL: http://whatsapp-sim:8080

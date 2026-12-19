@@ -15,6 +15,7 @@ const components: Record<string, () => Promise<{ main: (args: string[]) => Promi
   results: () => import('./services/results/main.js'),
   'results-projector': () => import('./workers/results-projector.js'),
   notifications: () => import('./services/notifications/main.js'),
+  audit: () => import('./services/audit/main.js'),
   'sms-worker': () => import('./workers/notify-worker.js'),
   'whatsapp-worker': () => import('./workers/notify-worker.js'),
   'webhook-worker': () => import('./workers/notify-worker.js'),

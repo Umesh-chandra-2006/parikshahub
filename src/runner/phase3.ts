@@ -40,7 +40,7 @@ export async function seatedWorld({ seed, scale, reviewer, log }: Ctx, k: number
 }
 
 /** A revised key: 3 answers changed and 1 question dropped, at fixed places. */
-function revise(key: string[], shift: number): string[] {
+export function revise(key: string[], shift: number): string[] {
   const k = [...key];
   const other = (l: string) => LETTERS[(LETTERS.indexOf(l[0]) + 1) % 4];
   for (const q of [11 + shift, 47 + shift, 88 + shift]) k[q] = other(k[q]);
@@ -60,7 +60,7 @@ export async function currentNormalisation(reviewer: string, what: string, final
   }, 600_000, 1000);
 }
 
-async function pages<T>(url: (offset: number) => string, field: string, reviewer: string): Promise<T[]> {
+export async function pages<T>(url: (offset: number) => string, field: string, reviewer: string): Promise<T[]> {
   const out: T[] = [];
   for (let offset = 0; ; offset += 10_000) {
     const page = (await ok('GET', url(offset), { token: reviewer }))[field] as T[];
