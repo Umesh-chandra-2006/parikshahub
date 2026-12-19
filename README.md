@@ -94,7 +94,9 @@ bash scripts/deploy-local.sh            # start, or restart, and print the publi
 bash scripts/deploy-local.sh --stop
 ```
 
-On the live site every role's password is `pariksha-demo-2026`, and the demo candidate is `SSRB260000001`. The live URL and the video link will be added here.
+On the live site every role's password is `pariksha-demo-2026`, and the demo candidate is `SSRB260000001`.
+
+**Live URL:** https://sku-highlighted-graham-entertaining.trycloudflare.com (started Sat 19 Dec 2026, about 20:15 IST, from commit 8b927e9 on the owner's machine). A quick-tunnel URL changes whenever the tunnel restarts, and the site is up only while that machine runs it; if this link does not answer, the platform is down or has a new URL. The video link will be added here.
 
 ## Documents
 

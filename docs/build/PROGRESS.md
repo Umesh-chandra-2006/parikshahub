@@ -91,4 +91,4 @@ Docker Desktop 29.4.3 on the owner's machine (7.4 GB RAM, 3.5 GB for Docker, abo
 
 ## Blocked
 
-- **Public URL:** `scripts/deploy-local.sh` is proven in CI (b0b91fa) but has not been run on the owner's machine yet. Run `bash scripts/deploy-local.sh` there and record the URL in the README. A quick-tunnel URL changes on every restart.
+- **Public URL:** `scripts/deploy-local.sh` now runs on the owner's machine (19 Dec, about 20:15 IST, commit 8b927e9): https://sku-highlighted-graham-entertaining.trycloudflare.com answered HTTP 200. The first `--fresh` start failed (RabbitMQ could not read its new `.erlang.cookie` on the first start and compose stopped waiting); a second run without `--fresh` worked. Demo data loads slowly on this machine. The URL changes on every tunnel restart and is up only while the machine runs.
