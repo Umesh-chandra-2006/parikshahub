@@ -1,7 +1,7 @@
 // Scenarios: seed, act through the public APIs, inject real faults, wait
 // for the platform to settle, then check every invariant.
 import { call, control, login, ok, sleep, urls, waitFor, type Component } from './api.js';
-import { deadLetters, resetWorld, seedWorld, waitSettled } from './platform.js';
+import { deadLetters, resetWorld, running, seedWorld, waitSettled } from './platform.js';
 import { checkInvariants, type Check } from './invariants.js';
 import { rng } from './world.js';
 import { s10, s4, s7 } from './phase2.js';
@@ -164,6 +164,11 @@ const s2: Scenario = {
     checks.push(check('second run on the same data: identical input hash', first.inputHash === second.inputHash));
     checks.push(check('second run on the same data: identical output hash', first.outputHash === second.outputHash, first.outputHash));
     await waitSettled(reviewer);
+    // The published seats reach admit cards as batch events (900 events of 1,000 at full scale).
+    if ((await running(['admitCards'])).length) {
+      const p = await ok('GET', `${urls.admitCards()}/admin/cards/progress`, { token: reviewer });
+      checks.push(check('admit cards received every published seat through seats.allocated events', p.seatHolders === first.placed, `${p.seatHolders} of ${first.placed}`));
+    }
     return checks;
   },
 };
