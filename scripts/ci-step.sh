@@ -8,7 +8,7 @@ set -o pipefail
 "$@" 2>&1 | tee step.log
 status=$?
 # Keep the summary lines and every FAIL line; annotations are limited in size.
-summary=$(grep -E 'PASS|FAIL|N/A|===|Summary|scenario|seeded|run (published|done)| cards in | a second|sheets uploaded|Error|error' step.log | tail -n 60 | tr -d '\r' | sed 's/%/%25/g' | tr '\n' '|' | tail -c 3800)
+summary=$(grep -E 'PASS|FAIL|N/A|===|Summary|scenario|seeded|run (published|done)| cards in | a second|sheets uploaded|demo data|Error|error' step.log | tail -n 60 | tr -d '\r' | sed 's/%/%25/g' | tr '\n' '|' | tail -c 3800)
 if [ $status -eq 0 ]; then
   echo "::notice title=${label} PASSED::${summary}"
 else

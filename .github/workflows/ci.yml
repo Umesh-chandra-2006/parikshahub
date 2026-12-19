@@ -51,7 +51,7 @@ jobs:
           token=$(curl -fsS -X POST http://localhost:8080/api/applications/auth/login -H 'content-type: application/json' \
             -d '{"username":"SSRB260000001","password":"dev-only-demo"}' | sed 's/.*"token":"\([^"]*\)".*/\1/')
           curl -fsS http://localhost:8080/api/admit-cards/cards/me -H "authorization: Bearer $token" | tee card.json
-          echo "::notice title=web front end::$(cat card.json)"
+          echo "::notice title=web front end PASSED::app served; demo candidate card status through the proxy: $(tr -d '\r\n:' < card.json | head -c 600)"
       - name: Scenario 1 (payments)
         if: always() && steps.up.outcome == 'success'
         run: bash scripts/ci-step.sh scenario-1 docker compose run --rm runner scenario 1 --seed 42
