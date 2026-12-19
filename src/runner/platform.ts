@@ -28,7 +28,9 @@ export async function waitSettled(reviewer: string, timeoutMs = 600_000): Promis
       let backlog = 0;
       for (const s of await running(SERVICES)) backlog += (await ok(`GET`, `${urls[s]()}/admin/health`, { token: reviewer })).outboxBacklog;
       calm = busy === 0 && backlog === 0 ? calm + 1 : 0;
-      return calm >= 3;
+      // Quiet for 7 polls in a row (about 2.8 s): longer than the broker's 1 s statistics
+      // interval, so a message between an outbox and its queue cannot hide behind a stale zero.
+      return calm >= 7;
     },
     timeoutMs,
     400,
