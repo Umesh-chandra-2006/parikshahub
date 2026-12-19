@@ -243,8 +243,10 @@ export async function main(): Promise<void> {
     requireRole('scan_reviewer', 'reviewer'),
     h(async (req, res) => {
       const { limit } = z.object({ limit: z.number().int().min(1).max(100).default(20) }).parse(req.body ?? {});
-      const now = clock.now().toISOString();
-      const until = new Date(clock.nowMs() + leaseMs).toISOString();
+      // Read fresh: a lease decision must not use a clock that has not yet heard of a jump.
+      const nowMs = await clock.freshNowMs();
+      const now = new Date(nowMs).toISOString();
+      const until = new Date(nowMs + leaseMs).toISOString();
       const rows = (await db.execute(sql`update sheets set review_claimed_by = ${req.principal!.sub}, review_claimed_until = ${until}::timestamptz
         where id in (select id from sheets where status = 'needs_review' and (review_claimed_until is null or review_claimed_until < ${now}::timestamptz)
           order by received_at, id limit ${limit} for update skip locked)
@@ -272,10 +274,11 @@ export async function main(): Promise<void> {
       const marks = Marks.parse((req.body as { marks?: unknown }).marks);
       const answers = marks.map((m) => (m.length === 0 ? '-' : m.length === 1 ? m : '*')).join('');
       const me = req.principal!.sub;
+      const at = new Date(await clock.freshNowMs());
       const out = await db.transaction(async (tx) => {
         const [u] = await tx.update(sheets)
-          .set({ status: 'read', answers, reviewedBy: me, reviewedAt: clock.now(), readAt: clock.now(), reviewClaimedUntil: null })
-          .where(and(eq(sheets.id, id), eq(sheets.status, 'needs_review'), eq(sheets.reviewClaimedBy, me), sql`${sheets.reviewClaimedUntil} >= ${clock.now().toISOString()}::timestamptz`))
+          .set({ status: 'read', answers, reviewedBy: me, reviewedAt: at, readAt: at, reviewClaimedUntil: null })
+          .where(and(eq(sheets.id, id), eq(sheets.status, 'needs_review'), eq(sheets.reviewClaimedBy, me), sql`${sheets.reviewClaimedUntil} >= ${at.toISOString()}::timestamptz`))
           .returning();
         if (u) {
           const ev = sheetReadEvent(sheetReadVersion, { sheetId: id, candidateId: u.candidateId, shift: u.shift, imageKey: u.imageKey, sha256: u.sha256, answers, marks });
@@ -298,7 +301,7 @@ export async function main(): Promise<void> {
     '/admin/review/stats',
     requireRole('scan_reviewer', 'reviewer', 'controller'),
     h(async (_req, res) => {
-      const now = clock.now().toISOString();
+      const now = new Date(await clock.freshNowMs()).toISOString();
       const r = (await db.execute(sql`select
         count(*) filter (where status = 'needs_review')::int as waiting,
         count(*) filter (where status = 'needs_review' and review_claimed_until >= ${now}::timestamptz)::int as claimed,
