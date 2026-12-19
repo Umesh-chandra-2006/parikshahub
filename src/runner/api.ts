@@ -1,0 +1,64 @@
+// HTTP client for the runner: it talks to the platform only through its
+// documented interfaces, exactly as a reviewer's own scenarios would.
+import { env } from '../lib/config.js';
+
+export const urls = {
+  applications: () => env('APPLICATIONS_URL', 'http://localhost:8081'),
+  payments: () => env('PAYMENTS_URL', 'http://localhost:8082'),
+  allocation: () => env('ALLOCATION_URL', 'http://localhost:8083'),
+  gateway: () => env('GATEWAY_URL', 'http://localhost:8090'),
+};
+export const SERVICES = ['applications', 'payments', 'allocation'] as const;
+
+export type Res<T = any> = { status: number; body: T };
+
+export async function call<T = any>(
+  method: string,
+  url: string,
+  opts: { token?: string; body?: unknown; headers?: Record<string, string>; timeoutMs?: number } = {},
+): Promise<Res<T>> {
+  const headers: Record<string, string> = { ...(opts.headers ?? {}) };
+  if (opts.body !== undefined) headers['content-type'] = 'application/json';
+  if (opts.token) headers.authorization = `Bearer ${opts.token}`;
+  const r = await fetch(url, {
+    method,
+    headers,
+    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+    signal: AbortSignal.timeout(opts.timeoutMs ?? 120_000),
+  });
+  const text = await r.text();
+  let body: any = text;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    /* not JSON */
+  }
+  return { status: r.status, body };
+}
+
+/** Like call, but throws on any status outside 2xx. */
+export async function ok<T = any>(method: string, url: string, opts: Parameters<typeof call>[2] = {}): Promise<T> {
+  const r = await call<T>(method, url, opts);
+  if (r.status < 200 || r.status >= 300) throw new Error(`${method} ${url} -> ${r.status} ${JSON.stringify(r.body)}`);
+  return r.body;
+}
+
+export async function login(username: string, password = env('DEMO_PASSWORD')): Promise<string> {
+  const r = await ok<{ token: string }>('POST', `${urls.applications()}/auth/login`, { body: { username, password } });
+  return r.token;
+}
+
+export const control = () => ({ 'x-control-token': env('CONTROL_TOKEN') });
+
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Polls until fn returns a truthy value, or fails after timeoutMs. */
+export async function waitFor<T>(what: string, fn: () => Promise<T | undefined | null | false>, timeoutMs = 120_000, everyMs = 250): Promise<T> {
+  const start = Date.now();
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${what}`);
+    await sleep(everyMs);
+  }
+}

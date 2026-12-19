@@ -1,0 +1,66 @@
+// The scenario runner.
+//   runner scenario <n|all> [--seed 42] [--scale N]
+//   runner test                         unit and property tests
+//   runner seed-demo                    demo data if the platform is empty
+import { spawnSync } from 'node:child_process';
+import { login, ok, urls, waitFor } from './api.js';
+import { healthy, seedWorld } from './platform.js';
+import { runScenario, SCENARIOS } from './scenarios.js';
+
+function flag(args: string[], name: string): string | undefined {
+  const i = args.indexOf(`--${name}`);
+  return i >= 0 ? args[i + 1] : undefined;
+}
+
+const log = (s: string) => console.log(s);
+
+async function waitHealthy(): Promise<void> {
+  await waitFor('platform health', async () => (await healthy()).length === 0, 180_000, 1000).catch(async () => {
+    throw new Error(`not healthy: ${(await healthy()).join(', ')}`);
+  });
+}
+
+export async function main(args: string[]): Promise<void> {
+  const [cmd, which] = args;
+  if (cmd === 'test') {
+    const r = spawnSync('npx', ['vitest', 'run'], { stdio: 'inherit' });
+    process.exit(r.status ?? 1);
+  }
+  if (cmd === 'scenario') {
+    await waitHealthy();
+    const seed = Number(flag(args, 'seed') ?? 42);
+    const scaleArg = flag(args, 'scale');
+    const list = which === 'all' ? SCENARIOS : SCENARIOS.filter((s) => String(s.id) === which);
+    if (list.length === 0) {
+      console.error(`unknown scenario ${which}; built: ${SCENARIOS.map((s) => s.id).join(', ')}`);
+      process.exit(64);
+    }
+    const results: { id: number; pass: boolean; scale: number }[] = [];
+    for (const s of list) {
+      const scale = scaleArg ? Number(scaleArg) : s.defaultScale;
+      const r = await runScenario(s, seed, scale, log);
+      results.push({ id: s.id, pass: r.pass, scale });
+    }
+    log('\nSummary');
+    for (const r of results) log(`  scenario ${String(r.id).padStart(2)}  ${r.pass ? 'PASS' : 'FAIL'}  scale ${r.scale}  seed ${seed}`);
+    process.exit(results.every((r) => r.pass) ? 0 : 1);
+  }
+  if (cmd === 'seed-demo') {
+    await waitHealthy();
+    const reviewer = await login('reviewer');
+    const stats = await ok('GET', `${urls.allocation()}/admin/stats`, { token: reviewer });
+    if (stats.candidates > 0) {
+      log('demo data already present; nothing to do');
+      return;
+    }
+    const n = Number(flag(args, 'scale') ?? 9000);
+    await seedWorld(reviewer, 1, n, log);
+    await ok('POST', `${urls.allocation()}/admin/allocation/runs`, { token: reviewer, body: { mode: 'publish' } });
+    log(`demo data loaded: ${n} applicants; allocation run requested`);
+    return;
+  }
+  log(`usage:
+  runner scenario <n|all> [--seed 42] [--scale N]   built scenarios: ${SCENARIOS.map((s) => s.id).join(', ')}
+  runner test
+  runner seed-demo [--scale 9000]`);
+}
