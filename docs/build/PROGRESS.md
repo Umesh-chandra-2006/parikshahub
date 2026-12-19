@@ -97,6 +97,7 @@ Build decisions are recorded in `docs/solution.md` section 2 (items 11 and 13 to
 - **Scenario 9 at 12,000 checked too early in 3 CI runs** (only 20 refund calls made when the platform looked settled). It passed before and after. The cause is not found: `waitSettled` should have seen the unacknowledged refund messages. 2ee2b34 made "settled" stricter (2.8 s quiet, broker statistics every second) and 6ebc00f makes scenario 9 wait for its own end state and log the gap; the log line is not in the CI annotations, so whether the gap still happens is unknown. If `waitSettled` can return early, other scenarios' invariant checks could also run early.
 - The scanning reset can hit a Postgres deadlock while the scan-worker is still busy (seen once, on the owner's machine); repeating the reset works.
 - Scenario 13 is proven at 20,000 recipients, not 9 lakh.
+- `seed-demo` gives up after its settle limit on a slow machine instead of waiting on; on the owner's machine its last step was done by hand (see Blocked).
 
 ## Local machine (measured 19 Dec)
 
@@ -104,4 +105,4 @@ Docker Desktop 29.4.3 on the owner's machine (7.4 GB RAM, 3.5 GB for Docker, abo
 
 ## Blocked
 
-- **Public URL:** `scripts/deploy-local.sh` now runs on the owner's machine (19 Dec, about 20:15 IST, commit 8b927e9): https://sku-highlighted-graham-entertaining.trycloudflare.com answered HTTP 200. The first `--fresh` start failed (RabbitMQ could not read its new `.erlang.cookie` on the first start and compose stopped waiting); a second run without `--fresh` worked. Demo data loads slowly on this machine. The URL changes on every tunnel restart and is up only while the machine runs.
+- **Public URL (done, not blocked):** https://sku-highlighted-graham-entertaining.trycloudflare.com, started by `scripts/deploy-local.sh` on the owner's machine (19 Dec, 20:15 IST, commit 8b927e9). Checked through the public URL at 22:23 IST: the demo candidate logs in, sees a ready admit card and the provisional result with its trace. Demo data there is 1,500 candidates. Getting there took four tries, each a real problem on a slow machine: RabbitMQ could not read its new cookie on a fresh volume (a rerun worked); fetch's fixed 5-minute header timeout cut a hub upload and a reset short (fixed in a68c41a and 7c52663); the scanning reset deadlocked with stray uploads (fixed in c3ba12f; worked around by restarting hub-sim); and the last step of `seed-demo` (wait for settle, then schedule the result) timed out while sheets were read at about one a second, so the provisional result was scheduled by hand with the same API call. The URL changes on every tunnel restart and is up only while the machine runs.
