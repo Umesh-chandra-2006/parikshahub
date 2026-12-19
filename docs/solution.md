@@ -150,7 +150,7 @@ Status: **Minimum level (modules M0 to M5)**. Each section grows with the build.
 | `react`, `react-dom`, `vite`, `@vitejs/plugin-react` | The web front end, as the brief requires |
 | `cloudflare/cloudflared` image (deployment only) | A free quick tunnel that gives the owner's machine a public HTTPS URL without an account |
 
-Approved and still to come: the `grafana/k6` image for the load test.
+| `grafana/k6` image (CI only, pinned 0.57.0) | The scaled-down load test of result lookups (`load/results.js`); approved by the owner in setup decision 6 |
 
 ## 6. Scenario results
 
