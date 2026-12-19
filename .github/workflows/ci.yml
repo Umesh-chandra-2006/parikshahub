@@ -46,7 +46,7 @@ jobs:
           docker compose ps -a
           docker compose logs --tail 150
           # Also as annotations, which are readable on the run page without logging in.
-          for svc in $(docker compose ps -a --format '{{.Service}}'); do
-            state=$(docker compose ps -a --format '{{.Service}} {{.State}} {{.Health}}' | grep "^$svc ")
-            echo "::error title=$state::$(docker compose logs --no-log-prefix --tail 25 $svc 2>&1 | tr -d '\r' | sed 's/%/%25/g' | tr '\n' '|' | cut -c1-3500)"
+          docker ps -a --format '{{.Names}} {{.Status}}' | grep -v ' Up .*(healthy)' | while read name rest; do
+            msg=$(docker logs --tail 25 "$name" 2>&1 | tr -d '\r' | sed 's/%/%25/g' | tr '\n' '|' | cut -c1-3000)
+            echo "::error::$name [$rest] $msg"
           done
