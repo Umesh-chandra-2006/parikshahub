@@ -12,7 +12,7 @@ import { emit, firstTime } from '../../lib/outbox.js';
 import { addAdminRoutes } from '../../lib/admin.js';
 import { newId } from '../../lib/trace.js';
 import { candidates, centres, districts, moves, runs } from './schema.js';
-import { cancelCentre } from './cancel.js';
+import { cancelCentre, moveOne } from './cancel.js';
 
 type AppPayload = {
   candidateId: string;
@@ -186,6 +186,27 @@ export async function main(): Promise<void> {
         const r = await cancelCentre(tx, pub.id, centreId, reason);
         if (r.unplaceable.length) throw new HttpError(409, `not enough spare seats for ${r.unplaceable.length} candidates (for example ${r.unplaceable.slice(0, 5).join(', ')}): nothing was moved; a person must decide`);
         return { moveId: r.moveId, moved: r.moved, alreadyCancelled: false };
+      });
+      res.json(out);
+    }),
+  );
+
+  // Move one candidate to a spare seat at another centre in the same shift.
+  app.post(
+    '/admin/candidates/:id/move',
+    requireRole('controller', 'reviewer'),
+    h(async (req, res) => {
+      const candidateId = z.string().uuid().parse(req.params.id);
+      const { reason } = z.object({ reason: z.string().min(3).max(200) }).parse(req.body);
+      const out = await db.transaction(async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(7600)`);
+        const [pub] = await tx.select().from(runs).where(eq(runs.status, 'published'));
+        if (!pub) throw new HttpError(409, 'no published allocation');
+        const seated = (await tx.execute(sql`select 1 from assignments where run_id = ${pub.id} and candidate_id = ${candidateId}`)).rows.length;
+        if (!seated) throw new HttpError(404, 'this candidate has no seat');
+        const r = await moveOne(tx, pub.id, candidateId, reason);
+        if (r.unplaceable.length) throw new HttpError(409, 'no spare seat for this candidate in that shift: nothing was moved');
+        return { moveId: r.moveId, moved: r.moved };
       });
       res.json(out);
     }),

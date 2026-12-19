@@ -15,12 +15,26 @@ import { newId } from '../../lib/trace.js';
 export type CancelResult = { moveId: string; moved: number; unplaceable: string[] };
 
 export async function cancelCentre(tx: Tx, runId: string, centreId: number, reason: string): Promise<CancelResult> {
+  const r = await moveCandidates(tx, runId, sql`a.centre_id = ${centreId}`, centreId, reason);
+  if (r.unplaceable.length === 0) await tx.execute(sql`update centres set status = 'cancelled' where id = ${centreId}`);
+  return r;
+}
+
+/** Moves one candidate to a spare seat at another centre, same shift (a person's request, a room problem). */
+export async function moveOne(tx: Tx, runId: string, candidateId: string, reason: string): Promise<CancelResult> {
+  const [{ centre_id }] = (await tx.execute(sql`select centre_id from assignments where run_id = ${runId} and candidate_id = ${candidateId}`)).rows as { centre_id: number }[];
+  return moveCandidates(tx, runId, sql`a.candidate_id = ${candidateId}`, centre_id, reason);
+}
+
+/** Moves the selected candidates of the published run away from centre `away`, by the rules above. */
+async function moveCandidates(tx: Tx, runId: string, which: ReturnType<typeof sql>, away: number, reason: string): Promise<CancelResult> {
+  const centreId = away;
   const rows = async <T = any>(q: ReturnType<typeof sql>) => (await tx.execute(q)).rows as T[];
   const dists = await rows<{ id: number; x: number; y: number }>(sql`select id, x, y from districts`);
   const pos = new Map(dists.map((d) => [d.id, d]));
-  const movers = await rows(sql`select a.candidate_id, a.shift, a.seat_no, c.application_no, c.pref1, c.pref2, c.pref3, c.needs_ground, c.needs_scribe
+  const movers = await rows(sql`select a.candidate_id, a.shift, a.seat_no, a.centre_id as from_centre, c.application_no, c.pref1, c.pref2, c.pref3, c.needs_ground, c.needs_scribe
     from assignments a join candidates c on c.candidate_id = a.candidate_id
-    where a.run_id = ${runId} and a.centre_id = ${centreId}
+    where a.run_id = ${runId} and ${which}
     order by c.needs_scribe desc, c.needs_ground desc, c.applied_at, c.application_no`);
   const slots = await rows(sql`select s.centre_id, s.shift, s.capacity, s.ground_capacity, s.used, ce.district, ce.scribe, ce.code, d.name as district_name
     from slots s join centres ce on ce.id = s.centre_id join districts d on d.id = ce.district
@@ -73,7 +87,6 @@ export async function cancelCentre(tx: Tx, runId: string, centreId: number, reas
   if (unplaceable.length > 0) return { moveId, moved: 0, unplaceable };
 
   const now = clock.now();
-  await tx.execute(sql`update centres set status = 'cancelled' where id = ${centreId}`);
   for (const p of placed) {
     await tx.execute(sql`update assignments set centre_id = ${p.to.centre_id}, seat_no = ${p.seat}, fallback = false
       where run_id = ${runId} and candidate_id = ${p.m.candidate_id}`);

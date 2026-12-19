@@ -1,6 +1,6 @@
 # Events and queues
 
-Status: covers modules M0 to M5 (applications, payments, allocation, admit cards, scanning, scoring). Later modules add to this file.
+Status: covers modules M0 to M7 (applications, payments, allocation, admit cards, scanning, scoring, results read model, notifications and objections).
 
 ## Broker layout
 
@@ -43,22 +43,29 @@ Consumers check the envelope with a schema. Version handling (old and new shapes
 | `payment.mismatch.flagged` | 1 | payment-reconciler | none yet (finance alert is raised directly) | `merchantOrderId, reason` |
 | `allocation.run.requested` | 1 | allocation | allocation-worker (`allocation.runs`, prefetch 1) | `runId, mode (publish or verify)` |
 | `allocation.completed` | 1 | allocation-worker | none yet | `runId, mode, published, matches, inputHash, outputHash, eligible, placed, unplaced, fallback` |
-| `seats.allocated` | 1 | allocation-worker, in the publish transaction | admit-cards (`admit-cards.seats`, prefetch 2) | `runId, publishedSeq, batch, batches, seats: [candidateId, applicationNo, centreId, centreCode, district, shift, seatNo]`, up to 1,000 seats per event |
-| `candidate.photo.changed` | 1 | applications | none yet (urgent reissue in M7, scenario 5) | `candidateId, photoVersion` |
+| `seats.allocated` | 1 | allocation-worker, in the publish transaction; allocation, when a centre is cancelled (only the moved seats, a newer `publishedSeq`) | admit-cards (`admit-cards.seats`, prefetch 2) | `runId, publishedSeq, batch, batches, seats: [candidateId, applicationNo, centreId, centreCode, district, shift, seatNo]`, up to 1,000 seats per event |
+| `candidate.photo.changed` | 1 | applications | admit-cards (`admit-cards.photos`) | `candidateId, photoVersion` |
 | `cards.release.requested` | 1 | admit-cards | admit-cards (`admit-cards.release`, prefetch 1) | `releaseId` |
 | `cards.generate.bulk` | 1 | admit-cards (release, newly seated candidates) | card-worker (`card-worker.bulk`, prefetch 1) | `cardIds`, up to 100 |
 | `cards.generate.urgent` | 1 | admit-cards (reissue, seat changed) | card-worker (`card-worker.urgent`, prefetch 2) | `cardIds` |
-| `cards.issued` | 1 | card-worker | none yet (results read model in M6) | `cards: [cardId, candidateId, version, centreId, shift]` |
-| `cards.superseded` | 1 | admit-cards | none yet (read model in M6) | `reason, cards: [cardId, candidateId, version]` |
+| `cards.issued` | 1 | card-worker | results-projector (`results.projector`) | `cards: [cardId, candidateId, version, centreId, shift, centreCode, district, seatNo, applicationNo, qrTokenSha256]` (the last five added in M6; a hash of the QR token, never the token) |
+| `cards.superseded` | 1 | admit-cards | results-projector | `reason, cards: [cardId, candidateId, version]` |
 | `sheet.received` | 1 | scanning (first upload of a sheet) | scan-worker (`scan-worker.sheets`, prefetch 8), scoring-worker (`scoring-worker.sheets`) | `sheetId, candidateId, shift, imageKey, sha256` |
 | `sheet.conflict` | 1 | scanning (different image for a held sheet) | none yet (review queue in M8) | `sheetId, candidateId, shift, hubId, batchId, seq` |
 | `scan.batch.completed` | 1 | scanning | none yet | `hubId, batchId, shift, centreId, sheets` |
 | `sheet.read` | 1 | scan-worker | scoring-worker (`scoring-worker.sheets`, prefetch 16) | `sheetId, candidateId, shift, imageKey, sha256, answers` (150 characters: A-D, `-` blank, `*` several marks) |
 | `sheet.needs_review` | 1 | scan-worker | none yet (review in M8, scenario 8) | `sheetId, candidateId, shift, imageKey, sha256, reason (unclear or corrupt), problem` |
-| `answer_key.published` | 1 | scoring | none yet (audit in M8) | `shift, version, kind (provisional or final), reason, items[150]` |
+| `answer_key.published` | 1 | scoring | results-projector | `shift, version, kind (provisional or final), reason, items[150]` |
 | `scores.compute.requested` | 1 | scoring, in the key's transaction | scoring-worker (`scoring-worker.compute`, prefetch 2) | `shift, keyVersion, sheetIds`, up to 500 |
-| `normalisation.computed` | 1 | scoring-worker | none yet (read model in M6) | `normVersion, keyVersions, sheets, meritHash, overall, shiftStats` |
-| `result.publication.scheduled` | 1 | scoring | none yet (read model and notifications in M6/M7) | `revision, kind, normVersion, meritHash, announceAt, reason` |
+| `normalisation.computed` | 1 | scoring-worker | results-projector | `normVersion, keyVersions, sheets, meritHash, overall, shiftStats, markBatches` (`markBatches` added in M6) |
+| `marks.computed` | 1 | scoring-worker, in the normalisation's transaction (built in Postgres) | results-projector | `normVersion, batch, batches, marks: [candidateId, applicationNo, sheetId, shift, keyVersion, imageSha256, rawQ, correct, wrong, blank, dropped, normalisedC, rank, answers, outcomes]`, up to 1,000 per event |
+| `result.publication.scheduled` | 1 | scoring | results-projector; notifications (`notifications.events`: a department webhook per department) | `revision, kind, normVersion, meritHash, announceAt, reason` |
+| `objections.filed` | 1 | scoring | payments (`payments.objections`) | `groupId, candidateId, shift, objectionIds, questions, amountPaise` (100 rupees a question) |
+| `objection.fee.settled` | 1 | payment-reconciler | scoring (`scoring.objections`) | `groupId, applicantId, amountPaise` |
+| `objections.upheld` | 1 | scoring (a decision, or a reviewer's resend) | payments (`payments.objections`) | `decisionId, shift, question, objections: [objectionId, candidateId, groupId]`, up to 1,000 |
+| `refund.requested` | 1 | payments | payment-reconciler (`payments.refunds`) | `objectionIds`, up to 100 |
+| `objection.refunded` | 1 | payment-reconciler | none | `objectionId, applicantId, amountPaise` |
+| `candidates.moved` | 1 | allocation (centre cancelled) | notifications (`notifications.events`) | `moveId, centreId, reason, moves: [candidateId, toCentreId, shift, seatNo]` |
 
 Personal details (name, phone, date of birth) are not put in events. They stay in the applications service (invariant 10).
 
@@ -97,6 +104,25 @@ The same rule holds later: admit cards applies a seat only from a newer publishe
 
 `POST /gateway/callback` carries the header `x-gateway-signature`, which is the hex HMAC-SHA256 of the raw JSON body using `GATEWAY_WEBHOOK_KEY`. Payments stores each `callbackId` once and asks the reconciler to recheck. A callback never moves money by itself.
 
-## Department notifications
+## Queues and workers added in M6 and M7
 
-Not built yet (M7/M8). Each department will have its own signing key.
+| Queue | Worker | Why |
+|---|---|---|
+| `results.projector` | results-projector | Builds the results read model. Every effect is idempotent and order-independent (inserts ignore what exists; "superseded" on a card is sticky), so live events and a rebuild from history can run together. |
+| `scoring.objections` | scoring | A paid fee makes a filing's objections count. |
+| `payments.objections` | payments | Fee rows for filings; one refund row per upheld objection (primary key), however often the instruction arrives. |
+| `payments.refunds` | payment-reconciler | Calls the gateway's refund with the reference `RF-<objectionId>` until it answers; the gateway treats the reference as an idempotency key. |
+| `admit-cards.photos` | admit-cards | A photo change supersedes the current card and reissues it urgently. |
+| `notifications.recipients`, `notifications.events` | notifications | Who can be told (from application events) and what to tell them. |
+
+**Deliveries are not RabbitMQ messages.** A notice becomes one row per candidate and channel in the notifications database. The sms-worker and whatsapp-worker pull rows at their vendor's configured rate (urgent notices first), so 9 lakh messages never sit in the broker, and the unique (notice, candidate, channel) row is what makes a second message on one channel impossible.
+
+## Rebuilding a read model from history
+
+Every service keeps its outbox rows after publishing. `GET /admin/events?types=a,b&after=<id>` (reviewer or service token) pages through a service's own events. The results service rebuilds itself from scoring's and admit-cards' histories through this API, never from their databases.
+
+## Vendor receipts and department webhooks
+
+- SMS and WhatsApp vendors send `POST /receipts/sms` or `/receipts/whatsapp` to notifications, signed with `x-vendor-signature` (HMAC-SHA256 of the body under that vendor's key). A message is sent with the reference `D<deliveryId>`; the vendor delivers a reference once.
+- No SMS receipt within `SMS_RECEIPT_WINDOW_MS` on the platform clock: the delivery becomes `no_receipt` and a WhatsApp delivery is created for the same person (never a second SMS). A late receipt is recorded (`lateReceipts`) and does nothing else.
+- Department webhooks go to `POST /webhooks/<department>` with `x-signature` (HMAC under that department's own key) and `x-idempotency-key`; they are retried with back-off (1 s doubling to 60 s) until acknowledged.

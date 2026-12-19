@@ -65,6 +65,13 @@ export function addOpsRoutes(
     if (keys.length) await r().del(...keys);
     res.json({ cleared: keys.map((k) => k.slice(5)) });
   }));
+  // Disarms every crash switch (a reset: a switch armed but never fired must not carry into the next scenario).
+  app.delete('/admin/faults/crash', requireRole('reviewer'), h(async (_req, res) => {
+    guard();
+    const keys = await r().keys('crash:*');
+    if (keys.length) await r().del(...keys);
+    res.json({ cleared: keys.length });
+  }));
   app.get('/admin/faults/boots/:component', requireRole('reviewer'), h(async (req, res) => {
     const c = Component.parse(req.params.component);
     res.json({ component: c, boots: Number((await r().get(`boots:${c}`)) ?? 0) });

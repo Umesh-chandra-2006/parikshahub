@@ -59,6 +59,7 @@ export async function resetWorld(reviewer: string): Promise<void> {
   for (const sim of await running(['hub', 'smsSim', 'whatsappSim', 'departmentSim'] as const)) await ok('POST', `${urls[sim]()}/control/reset`, { headers: control() });
   await ok('POST', `${urls.applications()}/admin/clock/reset`, { token: reviewer });
   await ok('DELETE', `${urls.applications()}/admin/alerts`, { token: reviewer });
+  await ok('DELETE', `${urls.applications()}/admin/faults/crash`, { token: reviewer });
   await sleep(500);
   await purge(); // anything a relay published during the reset
 }
