@@ -29,6 +29,7 @@
 | Deploy check | **FAIL** | | | 6081218 | CI run 50460235042 | cause not visible: its annotation was empty (fallback added in ba4badc) |
 | **All five, one commit** | **PASS**: 1, 2 (900,000, 1,750 s, admit cards received all 900,000 seats), 4 (20,000 cards, 179 a second), 7, 10; demo data, web, deploy check | as above | 42 | b0b91fa (tag `v1-minimum`) | CI run 50465602511 | |
 | Deploy check | PASS: `deploy-local.sh` from a clean clone, APP_ENV=demo, public trycloudflare URL served the app and the demo candidate's card | 9,000 demo candidates | 42 | b0b91fa | CI run 50465602511 | |
+| Tag push re-run | **FAIL** in demo data only (`ECONNRESET` between the runner and a service); unit, scenarios 1, 2, 4, 7, 10 and deploy-check PASS | as above | 42 | b0b91fa | CI run 50470006059 | keep-alive race; servers now keep idle sockets 65 s (next commit) |
 | Local: unit tests | PASS (15/15) | | | f142358 + local fixes | owner's machine, Docker 29.4.3, 3.5 GB VM | 39 s |
 | Local: scenario 1 | PASS | 20 | 42 | same | owner's machine | 57 s |
 | Local: scenario 4 | PASS | 2,000 cards, worker killed; 14 cards a second | 42 | same | owner's machine | 172 s |
@@ -70,6 +71,8 @@ Build decisions are recorded in `docs/solution.md` section 2 (items 11 and 13 to
 - All services use the same MinIO login; buckets are separate per service, but MinIO does not enforce that one service cannot read another's bucket.
 - Scoring knows only sheets scanning has announced. A sheet a hub never uploaded is not visible to scoring; a completeness check against attendance comes with scenario 15.
 - `candidate.photo.changed` has no consumer yet: a photo change does not reissue the card until scenario 5 (M7).
+- **Flaky until proven otherwise:** `ECONNRESET` / `fetch failed` between Node clients and servers (keep-alive race) failed the demo-data step twice in CI (runs 50460235042, 50470006059). Fixed by raising the servers' keep-alive timeout to 65 s; not yet proven by repeated runs.
+- A `deadlock detected` was seen once in scan-worker (CI run 50470006059); the message was retried and processed. Not yet investigated.
 - Bulk seeding at 9 lakh takes 13 to 26 minutes in CI, because the challan import settles one applicant at a time.
 
 ## Local machine (measured 19 Dec)

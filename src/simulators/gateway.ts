@@ -5,6 +5,7 @@
 //
 // State is in memory: it is a stand-in for an external system.
 import express from 'express';
+import { listen } from '../lib/http.js';
 import { randomUUID } from 'node:crypto';
 import { env, envInt } from '../lib/config.js';
 import { clock, startClock } from '../lib/clock.js';
@@ -175,5 +176,5 @@ export async function main(): Promise<void> {
   app.use('/control', control);
   app.get('/health', (_req, res) => res.json({ ok: true }));
 
-  app.listen(envInt('PORT', 8080), () => log.info('gateway simulator listening'));
+  listen(app, envInt('PORT', 8080));
 }

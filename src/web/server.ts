@@ -4,6 +4,7 @@
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import express from 'express';
+import { listen } from '../lib/http.js';
 import { Redis } from 'ioredis';
 import { env, envInt } from '../lib/config.js';
 import { verifyToken } from '../lib/auth.js';
@@ -78,5 +79,5 @@ export async function main(): Promise<void> {
     app.use(express.static(dist));
     app.get('*', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
   }
-  app.listen(envInt('PORT', 8080), () => log.info('web listening'));
+  listen(app, envInt('PORT', 8080));
 }

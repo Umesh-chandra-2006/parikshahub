@@ -95,5 +95,11 @@ export function finishApp(app: express.Express): void {
 }
 
 export function listen(app: express.Express, port: number): void {
-  app.listen(port, () => log.info(`listening on ${port}`));
+  const server = app.listen(port, () => log.info(`listening on ${port}`));
+  // Keep idle connections open longer than any client does (Node's fetch drops
+  // its own after 4 s). With Node's default of 5 s the server sometimes closes a
+  // socket just as a client reuses it, and that request fails with ECONNRESET
+  // (seen in CI runs 50460235042 and 50470006059).
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
 }
