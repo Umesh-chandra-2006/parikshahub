@@ -99,3 +99,26 @@ jobs:
       - name: Logs on failure
         if: failure()
         run: bash scripts/ci-logs.sh
+
+  # The deployment script from a clean clone: demo secrets (APP_ENV=demo, so no
+  # dev-only key is accepted), a public tunnel URL, and the demo data. The URL
+  # lives only as long as this job; it proves the script, not the live site.
+  deploy-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run scripts/deploy-local.sh
+        run: bash scripts/ci-step.sh deploy bash scripts/deploy-local.sh
+      - name: Fetch the site through its public URL
+        run: |
+          url=$(grep '^PUBLIC_URL=' .env.deploy | cut -d= -f2)
+          curl -fsS --retry 5 --retry-delay 5 "$url/" | grep -q '<div id="root">'
+          tok=$(curl -fsS -X POST "$url/api/applications/auth/login" -H 'content-type: application/json' \
+            -d '{"username":"SSRB260000001","password":"pariksha-demo-2026"}' | sed 's/.*"token":"\([^"]*\)".*/\1/')
+          card=$(curl -fsS "$url/api/admit-cards/cards/me" -H "authorization: Bearer $tok")
+          echo "::notice title=deploy-check PASSED::public URL served the app and the demo candidate's card: $card"
+      - name: Logs on failure
+        if: failure()
+        run: bash scripts/ci-logs.sh
+

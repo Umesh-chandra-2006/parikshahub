@@ -19,6 +19,8 @@ x-app: &app
   mem_limit: 192m
   environment: &app-env
     APP_ENV: ${APP_ENV:-local}
+    # On the live demo: lets the reviewer login reset data and inject faults (see docs/solution.md, DR-8).
+    DEMO_RESET_ENABLED: ${DEMO_RESET_ENABLED:-false}
     NODE_OPTIONS: --max-old-space-size=128
     REDIS_URL: redis://redis:6379
     AMQP_URL: amqp://parikshahub:${RABBIT_PASS:-dev-only-rabbit}@rabbitmq:5672
