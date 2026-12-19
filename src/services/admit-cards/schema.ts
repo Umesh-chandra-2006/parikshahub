@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { bigint, index, integer, pgTable, smallint, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { bigint, index, integer, pgTable, smallint, text, timestamp, unique, uniqueIndex, uuid, bigserial } from 'drizzle-orm/pg-core';
 
 /** This service's copy of each candidate's current seat, from seats.allocated events. */
 export const seats = pgTable('seats', {
@@ -43,11 +43,15 @@ export const cards = pgTable(
     generatedAt: timestamp('generated_at', { withTimezone: true }),
     supersededAt: timestamp('superseded_at', { withTimezone: true }),
     attempts: integer('attempts').notNull().default(0),
+    // Place in the generation queue: assigned in the order cards are requested (application order
+    // in a bulk run), the order their jobs are published. "Cards ahead of yours" counts by it (scenario 6).
+    queueSeq: bigserial('queue_seq', { mode: 'number' }).notNull(),
   },
   (t) => ({
     versionOnce: unique('card_version_once').on(t.candidateId, t.version),
     oneCurrent: uniqueIndex('one_current_card').on(t.candidateId).where(sql`status in ('pending', 'generated')`),
     pending: index('cards_pending').on(t.requestedAt).where(sql`status = 'pending'`),
+    queue: index('cards_queue').on(t.priority, t.queueSeq).where(sql`status = 'pending'`),
   }),
 );
 

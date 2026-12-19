@@ -8,6 +8,13 @@
       "when": 1797662813637,
       "tag": "0000_flimsy_donald_blake",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797703450565,
+      "tag": "0001_serious_firelord",
+      "breakpoints": true
     }
   ]
 }

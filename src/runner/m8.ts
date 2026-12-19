@@ -6,10 +6,10 @@
 import { createHash } from 'node:crypto';
 import { readSheet, QUESTIONS } from '../lib/omr.js';
 import { call, control, login, ok, urls, waitFor } from './api.js';
-import { alerts, deadLetters, waitSettled } from './platform.js';
+import { alerts, deadLetters, seedWorld, waitSettled } from './platform.js';
 import { rng } from './world.js';
 import { oracleMerit, type OracleSheet } from './oracle.js';
-import { answersFor, makeBatches, makeKey, photo, uploadAll } from './phase2.js';
+import { answersFor, makeBatches, makeKey, photo, publicCandidates, publishAllocation, uploadAll } from './phase2.js';
 import { currentNormalisation, pages, publishKeys, revise, seatedWorld } from './phase3.js';
 import type { Ctx, Scenario, StepCheck } from './scenarios.js';
 
@@ -603,6 +603,105 @@ export const s8: Scenario = {
     const now2 = (await ok('GET', `${urls.applications()}/admin/clock`)).nowMs as number;
     const pub = await call('POST', `${urls.scoring()}/admin/publications`, { token: controller, body: { kind: 'final', announceAt: new Date(now2 + 3_600_000).toISOString(), reason: 'final result' } });
     checks.push(check('and the result can be published', pub.status === 201, `HTTP ${pub.status}`));
+    const dead = await deadLetters();
+    checks.push(check('no message ended in a dead-letter queue', dead === 0, `${dead} dead letters`));
+    return checks;
+  },
+};
+
+// ---------------------------------------------------------------- scenario 6
+export const s6: Scenario = {
+  id: 6,
+  title: 'Thousands of candidates check and download their admit cards while generation is still running; they see where theirs is, and nothing falls over',
+  defaultScale: 20_000,
+  scaleUnit: 'admit cards generated',
+  needs: ['applications', 'payments', 'allocation', 'admitCards'],
+  async run(ctx) {
+    const { seed, scale, reviewer, log } = ctx;
+    const checks: StepCheck[] = [];
+    const K = Math.min(2_000, Math.floor(scale / 5));
+    // Candidates with logins apply while the bulk import runs, so their cards are spread through the run.
+    const [, people] = await Promise.all([seedWorld(reviewer, seed, scale - K, log, K), publicCandidates(K, 'S06', 20)]);
+    await publishAllocation(reviewer, log);
+    await waitFor('admit cards to hold every seat', async () => ((await ok('GET', `${urls.admitCards()}/admin/cards/progress`, { token: reviewer })).seatHolders === scale ? true : null), 300_000, 1000);
+
+    type View = { state: string; cardsAhead?: number; message?: string };
+    const views = new Map<string, View[]>();
+    const lat: number[] = [];
+    const errors: string[] = [];
+    let requests = 0;
+    let pdfs = 0;
+    let badPdfs = 0;
+    const timed = async (url: string, token: string) => {
+      const t = performance.now();
+      requests++;
+      try {
+        const res = await fetch(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
+        const body = Buffer.from(await res.arrayBuffer());
+        lat.push(performance.now() - t);
+        if (res.status >= 500 || res.status === 429) errors.push(`${res.status} ${url.replace(/.*\/cards/, '/cards')}`);
+        return { status: res.status, body };
+      } catch (e) {
+        errors.push(`${(e as Error).name}: ${(e as Error).message}`);
+        return { status: 0, body: Buffer.alloc(0) };
+      }
+    };
+    const r = rng(seed + 6);
+    let stop = false;
+    const user = async (p: (typeof people)[number]) => {
+      const seen: View[] = [];
+      views.set(p.candidateId, seen);
+      await new Promise((res) => setTimeout(res, r() * 2000));
+      while (!stop) {
+        const { status, body } = await timed(`${urls.admitCards()}/cards/me`, p.token);
+        if (status === 200) {
+          const v = JSON.parse(body.toString()) as View;
+          seen.push({ state: v.state, cardsAhead: v.cardsAhead, message: v.message });
+          if (v.state === 'ready') {
+            const pdf = await timed(`${urls.admitCards()}/cards/me/pdf`, p.token);
+            if (pdf.status === 200 && pdf.body.subarray(0, 5).toString() === '%PDF-') pdfs++;
+            else badPdfs++;
+            return;
+          }
+        }
+        await new Promise((res) => setTimeout(res, 1000 + r() * 2000)); // a page that refreshes every 1 to 3 s
+      }
+    };
+    const progress: { generated: number; pendingBulk: number }[] = [];
+    const watch = (async () => {
+      while (!stop) {
+        progress.push(await ok('GET', `${urls.admitCards()}/admin/cards/progress`, { token: reviewer }));
+        await new Promise((res) => setTimeout(res, 1000));
+      }
+    })();
+    const t0 = Date.now();
+    const users = Promise.all(people.map(user));
+    await new Promise((res) => setTimeout(res, 3000)); // they are already asking before the release
+    await ok('POST', `${urls.admitCards()}/admin/cards/release`, { token: reviewer });
+    const finished = await Promise.race([users.then(() => true), new Promise<boolean>((res) => setTimeout(() => res(false), 1_800_000))]);
+    stop = true;
+    await watch;
+    await waitSettled(reviewer);
+    const secs = (Date.now() - t0) / 1000;
+    const end = await ok('GET', `${urls.admitCards()}/admin/cards/progress`, { token: reviewer });
+    lat.sort((a, b) => a - b);
+    const pct = (q: number) => Math.round(lat[Math.min(lat.length - 1, Math.floor(q * lat.length))] ?? 0);
+    log(`  ${K} candidates made ${requests} requests in ${Math.round(secs)} s while ${scale} cards were generated`);
+
+    checks.push(check('nothing fell over: no request failed, timed out or was turned away', finished && errors.length === 0 && requests > K,
+      `${requests} requests (${Math.round(requests / secs)} a second); ${errors.length} failed ${errors.slice(0, 3).join('; ')}; latency p50 ${pct(0.5)} ms, p95 ${pct(0.95)} ms, max ${pct(1)} ms`));
+    const all = [...views.values()];
+    const sawWait = all.filter((v) => v.length > 1 && v.slice(0, -1).every((x) => x.state === 'not_released' || x.state === 'queued')).length;
+    const sawQueue = all.filter((v) => v.some((x) => x.state === 'queued' && typeof x.cardsAhead === 'number' && /ahead/.test(x.message ?? ''))).length;
+    checks.push(check('each candidate saw where their card was (not released yet, or how many cards are ahead) until it was ready', sawWait === K && sawQueue > K / 2,
+      `${sawWait} of ${K} saw a waiting state before ready; ${sawQueue} saw their place in the queue`));
+    const rising = all.filter((v) => v.some((x, i) => i > 0 && x.state === 'queued' && v[i - 1].state === 'queued' && x.cardsAhead! > v[i - 1].cardsAhead!)).length;
+    const firstAhead = all.map((v) => v.find((x) => x.state === 'queued')?.cardsAhead).filter((n): n is number => n !== undefined).sort((a, b) => a - b);
+    checks.push(check('the place in the queue only goes down', rising === 0, `${rising} candidates saw it rise; first places seen from ${firstAhead[0]} to ${firstAhead.at(-1)}`));
+    checks.push(check('every candidate downloaded their own card as soon as it was ready', pdfs === K && badPdfs === 0, `${pdfs} PDFs, ${badPdfs} bad`));
+    const went = progress.every((p, i) => i === 0 || p.generated >= progress[i - 1].generated);
+    checks.push(check('generation finished with every card, its progress only going forward', end.generated === scale && end.pendingBulk === 0 && went,
+      `${end.generated} of ${scale} generated; ${progress.length} progress readings`));
     const dead = await deadLetters();
     checks.push(check('no message ended in a dead-letter queue', dead === 0, `${dead} dead letters`));
     return checks;

@@ -140,6 +140,9 @@ jobs:
       - name: Scenario 8 (3,000 unreadable sheets reviewed by people; the rest scored without waiting)
         if: always() && steps.up.outcome == 'success'
         run: bash scripts/ci-step.sh scenario-8 docker compose run --rm runner scenario 8 --seed 42
+      - name: Scenario 6 (2,000 candidates check and download cards while 20,000 are generated)
+        if: always() && steps.up.outcome == 'success'
+        run: bash scripts/ci-step.sh scenario-6 docker compose run --rm runner scenario 6 --seed 42
       - name: Memory used by each container
         if: always()
         run: |

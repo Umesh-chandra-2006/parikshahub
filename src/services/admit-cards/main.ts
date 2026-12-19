@@ -191,7 +191,7 @@ export async function main(): Promise<void> {
     if (card.status === 'generated') return { state: 'ready', ...base, generatedAt: card.generatedAt };
     const ahead = (
       await db.execute(sql`select count(*)::int as n from cards where status = 'pending' and priority = ${card.priority}
-        and (requested_at, id) < (${card.requestedAt.toISOString()}::timestamptz, ${card.id}::uuid)`)
+        and queue_seq < ${card.queueSeq}`)
     ).rows[0] as { n: number };
     return { state: 'queued', ...base, queue: card.priority, cardsAhead: ahead.n, message: `Your card is being prepared; ${ahead.n} cards are ahead of it.` };
   }
