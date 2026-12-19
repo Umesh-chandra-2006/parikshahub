@@ -5,6 +5,8 @@
 name: ci
 on:
   push:
+    # Documents alone do not need a full run (it queues behind code runs).
+    paths-ignore: ['**.md', 'docs/**']
   workflow_dispatch:
     inputs:
       scale2:
