@@ -62,7 +62,9 @@ echo "PUBLIC_URL=$url" >> "$ENVF"
 "${DC[@]}" up -d --wait card-worker
 
 echo "Loading demo data (skipped if already present)"
-"${DC[@]}" run --rm runner seed-demo
+# DEMO_SCALE (default 9000) sets how many candidates; a slow machine may want fewer.
+# DEMO_RESET=1 empties the platform first (for example after a demo load that stopped halfway).
+"${DC[@]}" run --rm runner seed-demo --scale "${DEMO_SCALE:-9000}" ${DEMO_RESET:+--reset}
 
 cat <<EOF
 

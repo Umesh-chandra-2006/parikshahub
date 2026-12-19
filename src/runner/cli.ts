@@ -1,10 +1,10 @@
 // The scenario runner.
 //   runner scenario <n|all> [--seed 42] [--scale N]
 //   runner test                         unit and property tests
-//   runner seed-demo                    demo data if the platform is empty
+//   runner seed-demo [--scale N] [--reset]   demo data if the platform is empty (--reset empties it first)
 import { spawnSync } from 'node:child_process';
 import { login, ok, urls, waitFor, type Component } from './api.js';
-import { healthy } from './platform.js';
+import { healthy, resetWorld } from './platform.js';
 import { runScenario, SCENARIOS } from './scenarios.js';
 import { seedDemo } from './phase2.js';
 import { env } from '../lib/config.js';
@@ -50,6 +50,8 @@ export async function main(args: string[]): Promise<void> {
   if (cmd === 'seed-demo') {
     await waitHealthy(['applications', 'payments', 'allocation']);
     const reviewer = await login('reviewer');
+    // --reset empties the platform first (allowed only where resets are: local, CI, or DEMO_RESET_ENABLED).
+    if (args.includes('--reset')) await resetWorld(reviewer);
     const stats = await ok('GET', `${urls.allocation()}/admin/stats`, { token: reviewer });
     if (stats.candidates > 0) {
       log('demo data already present; nothing to do');

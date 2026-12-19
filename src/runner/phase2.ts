@@ -195,8 +195,17 @@ export async function uploadAll(batches: Batch[], parallel = 4): Promise<void> {
     Array.from({ length: parallel }, async () => {
       while (next < batches.length) {
         const b = batches[next++];
-        const r = await ok('POST', `${urls.hub()}/control/batches`, { headers: control(), body: b, timeoutMs: 600_000 });
-        if (!r.completed) throw new Error(`batch ${b.batchId} did not complete`);
+        // A batch upload is resumable: sent again, the hub sends only the sheets scanning does not hold.
+        // So a timeout or a dropped connection (a slow machine) is answered by sending the batch again.
+        for (let attempt = 1; ; attempt++) {
+          try {
+            const r = await ok('POST', `${urls.hub()}/control/batches`, { headers: control(), body: b, timeoutMs: 600_000 });
+            if (!r.completed) throw new Error(`batch ${b.batchId} did not complete`);
+            break;
+          } catch (e) {
+            if (attempt >= 5 || !/fetch failed|timeout|aborted|ECONNRESET|did not complete/i.test(String(e) + String((e as any)?.cause?.code ?? ''))) throw e;
+          }
+        }
       }
     }),
   );
