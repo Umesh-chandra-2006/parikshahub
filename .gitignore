@@ -1,12 +1,13 @@
-# Private inputs: never commit
+﻿# Private inputs: never commit
 *.pdf
 !docs/solution.pdf
 /PLAN.md
 
 # Node / build
 node_modules/
-dist/
-build/
+/dist/
+/build/
+**/dist/
 coverage/
 *.tsbuildinfo
 
