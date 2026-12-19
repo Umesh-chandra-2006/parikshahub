@@ -1,7 +1,7 @@
 // Platform-wide helpers for the runner: wait until every queue and outbox is
 // empty, reset to a clean world, and load seeded data through the public APIs.
 import { env } from '../lib/config.js';
-import { call, control, ok, sleep, urls, waitFor, SERVICES } from './api.js';
+import { call, control, ok, sleep, urls, waitFor, SERVICES, type Component } from './api.js';
 import { makeApplicants, makeCentres } from './world.js';
 
 const rabbitApi = () => env('RABBIT_API_URL', 'http://localhost:15672');
@@ -26,7 +26,7 @@ export async function waitSettled(reviewer: string, timeoutMs = 600_000): Promis
       const qs = await queues();
       const busy = qs.filter((q) => !q.name.endsWith('.dlq')).reduce((n, q) => n + q.messages + (q.messages_unacknowledged ?? 0), 0);
       let backlog = 0;
-      for (const s of SERVICES) backlog += (await ok(`GET`, `${urls[s]()}/admin/health`, { token: reviewer })).outboxBacklog;
+      for (const s of await running(SERVICES)) backlog += (await ok(`GET`, `${urls[s]()}/admin/health`, { token: reviewer })).outboxBacklog;
       calm = busy === 0 && backlog === 0 ? calm + 1 : 0;
       return calm >= 3;
     },
@@ -50,8 +50,9 @@ export async function resetWorld(reviewer: string): Promise<void> {
     }
   };
   await purge();
-  for (const s of SERVICES) await ok('POST', `${urls[s]()}/admin/reset`, { token: reviewer });
+  for (const s of await running(SERVICES)) await ok('POST', `${urls[s]()}/admin/reset`, { token: reviewer }, );
   await ok('POST', `${urls.gateway()}/control/reset`, { headers: control() });
+  if ((await running(['hub'])).length) await ok('POST', `${urls.hub()}/control/reset`, { headers: control() });
   await ok('POST', `${urls.applications()}/admin/clock/reset`, { token: reviewer });
   await sleep(500);
   await purge(); // anything a relay published during the reset
@@ -63,7 +64,7 @@ export type Seeded = { applicants: number; waived: number; challan: number };
  * Loads centres and `n` applicants through the public bulk APIs, pays the
  * non-waived fees by offline challan, then waits until allocation has them all.
  */
-export async function seedWorld(reviewer: string, seed: number, n: number, log: (s: string) => void): Promise<Seeded> {
+export async function seedWorld(reviewer: string, seed: number, n: number, log: (s: string) => void, extraEligible = 0): Promise<Seeded> {
   const world = makeCentres(seed, n);
   await ok('POST', `${urls.allocation()}/admin/centres`, { token: reviewer, body: world });
   const BATCH = 2000;
@@ -87,18 +88,24 @@ export async function seedWorld(reviewer: string, seed: number, n: number, log: 
   }
   await waitFor(
     'allocation to know every eligible applicant',
-    async () => (await ok('GET', `${urls.allocation()}/admin/stats`, { token: reviewer })).eligible === n,
+    async () => (await ok('GET', `${urls.allocation()}/admin/stats`, { token: reviewer })).eligible === n + extraEligible,
     1_800_000,
     1000,
   );
   return { applicants: n, waived, challan };
 }
 
-export async function healthy(): Promise<string[]> {
+export async function healthy(which: readonly Component[] = Object.keys(urls) as Component[]): Promise<string[]> {
   const down: string[] = [];
-  for (const [name, u] of Object.entries(urls)) {
-    const r = await call('GET', `${u()}/health`, { timeoutMs: 3000 }).catch(() => ({ status: 0 }));
+  for (const name of which) {
+    const r = await call('GET', `${urls[name]()}/health`, { timeoutMs: 3000 }).catch(() => ({ status: 0 }));
     if (r.status !== 200) down.push(name);
   }
   return down;
+}
+
+/** The subset of components that answer right now (a compose profile may run only some modules). */
+export async function running<T extends Component>(which: readonly T[]): Promise<T[]> {
+  const down = new Set(await healthy(which));
+  return which.filter((w) => !down.has(w));
 }

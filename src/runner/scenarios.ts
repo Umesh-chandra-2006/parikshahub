@@ -1,9 +1,10 @@
 // Scenarios: seed, act through the public APIs, inject real faults, wait
 // for the platform to settle, then check every invariant.
-import { call, control, login, ok, sleep, urls, waitFor } from './api.js';
+import { call, control, login, ok, sleep, urls, waitFor, type Component } from './api.js';
 import { deadLetters, resetWorld, seedWorld, waitSettled } from './platform.js';
 import { checkInvariants, type Check } from './invariants.js';
 import { rng } from './world.js';
+import { s10, s4, s7 } from './phase2.js';
 
 export type Ctx = { seed: number; scale: number; reviewer: string; log: (s: string) => void };
 export type StepCheck = { name: string; pass: boolean; detail: string };
@@ -12,6 +13,8 @@ export type Scenario = {
   title: string;
   defaultScale: number;
   scaleUnit: string;
+  /** Components that must be up (the runner waits for them). */
+  needs: Component[];
   run: (ctx: Ctx) => Promise<StepCheck[]>;
 };
 
@@ -23,6 +26,7 @@ const s1: Scenario = {
   title: 'Gateway times out, then sends the success callback twice, one an hour late',
   defaultScale: 20,
   scaleUnit: 'applicants paying at once',
+  needs: ['applications', 'payments', 'gateway'],
   async run({ seed, scale, reviewer, log }) {
     const r = rng(seed);
     const checks: StepCheck[] = [];
@@ -130,6 +134,7 @@ const s2: Scenario = {
   title: 'Allocation for 9 lakh: no overfill, every accessibility need met, identical on re-run',
   defaultScale: 900_000,
   scaleUnit: 'applicants',
+  needs: ['applications', 'payments', 'allocation'],
   async run({ seed, scale, reviewer, log }) {
     const checks: StepCheck[] = [];
     let t = Date.now();
@@ -163,7 +168,7 @@ const s2: Scenario = {
   },
 };
 
-export const SCENARIOS: Scenario[] = [s1, s2];
+export const SCENARIOS: Scenario[] = [s1, s2, s4, s7, s10];
 
 export async function runScenario(s: Scenario, seed: number, scale: number, log: (s: string) => void): Promise<{ pass: boolean; checks: StepCheck[]; invariants: Check[] }> {
   const reviewer = await login('reviewer');

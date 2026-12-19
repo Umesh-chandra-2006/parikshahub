@@ -6,16 +6,22 @@ export const urls = {
   applications: () => env('APPLICATIONS_URL', 'http://localhost:8081'),
   payments: () => env('PAYMENTS_URL', 'http://localhost:8082'),
   allocation: () => env('ALLOCATION_URL', 'http://localhost:8083'),
+  admitCards: () => env('ADMIT_CARDS_URL', 'http://localhost:8084'),
+  scanning: () => env('SCANNING_URL', 'http://localhost:8085'),
+  scoring: () => env('SCORING_URL', 'http://localhost:8086'),
   gateway: () => env('GATEWAY_URL', 'http://localhost:8090'),
+  hub: () => env('HUB_URL', 'http://localhost:8091'),
 };
-export const SERVICES = ['applications', 'payments', 'allocation'] as const;
+export type Component = keyof typeof urls;
+/** Services with a database, an outbox and the admin reset. */
+export const SERVICES = ['applications', 'payments', 'allocation', 'admitCards', 'scanning', 'scoring'] as const;
 
 export type Res<T = any> = { status: number; body: T };
 
 export async function call<T = any>(
   method: string,
   url: string,
-  opts: { token?: string; body?: unknown; headers?: Record<string, string>; timeoutMs?: number } = {},
+  opts: { token?: string; body?: unknown; raw?: Buffer; headers?: Record<string, string>; timeoutMs?: number } = {},
 ): Promise<Res<T>> {
   const headers: Record<string, string> = { ...(opts.headers ?? {}) };
   if (opts.body !== undefined) headers['content-type'] = 'application/json';
@@ -23,7 +29,7 @@ export async function call<T = any>(
   const r = await fetch(url, {
     method,
     headers,
-    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+    body: opts.raw ? new Uint8Array(opts.raw) : opts.body === undefined ? undefined : JSON.stringify(opts.body),
     signal: AbortSignal.timeout(opts.timeoutMs ?? 120_000),
   });
   const text = await r.text();
