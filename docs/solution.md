@@ -160,10 +160,18 @@ Every number here comes from a run of the scenario runner. Nothing is copied fro
 |---|---|---|---|---|
 | 1 | **PASS** | 20 applicants paying at once (9 s) | 42 | CI run 50457850889, commit 282b37a |
 | 2 | **PASS** | 900,000 applicants, 450 centres, 30 districts. Publish run 37 s including 900 seat batch events, verify run 32 s, identical hashes | 42 | CI run 50457850889, commit 282b37a |
-| 4 | **PASS** | 20,000 admit cards, 2 card-workers, one SIGKILLed halfway. 20,000 cards in 163 s (123 a second, including the kill and restart); 0 gaps, 0 duplicates; replaced QR invalid at once | 42 | CI runs 50457850889 (282b37a) and 50458872495 (e093085) |
+| 4 | **PASS** | 20,000 admit cards, 2 card-workers, one killed halfway (really killed only from eb647ad, see DR-20; 155 s at 6ebc00f). 20,000 cards in 163 s (123 a second, including the kill and restart); 0 gaps, 0 duplicates; replaced QR invalid at once | 42 | CI runs 50457850889 (282b37a) and 50458872495 (e093085) |
 | 7 | **PASS** | 2,000 sheets, 3 hubs. Upload cut after 136 of 273 sheets, resumed with only the 137 missing; a batch repeated, and the same sheets under a new batch ID (272 duplicates); 1 conflict; bubbles read from 2,000 images all match what the hub drew | 42 | CI runs 50457850889 and 50458872495 |
 | 10 | **PASS** | 3,000 candidates, 3 shifts. Raw marks, normalised marks and ranks equal an independent oracle on provisional and final keys (0 of 3,000 differ); the revised key changed exactly the 794 sheets the oracle predicts | 42 | CI runs 50457850889 and 50458872495 |
-| 3, 5, 6, 8, 9, 11 to 18 | not built yet | | | |
+| 3 | **PASS** | 30,000 candidates; the cancelled centre held 921; 0 others moved; their cards reissued urgently in 11 s; old QR codes invalid in admit cards and the read model; 921 told once | 42 | CI run 50502349210, commit 6ebc00f |
+| 5 | **PASS** | 10,000 cards; the new card was ready while 9,800 bulk cards still waited; only 1 card replaced | 42 | CI run 50502349210 |
+| 9 | **PASS** | 12,000 objections (3,000 filings); 3,537 upheld, each refunded once from 7,074 refund calls (every first call timed out) | 42 | CI run 50502349210 |
+| 11 | **PASS** | 3,000 candidates; scoring-worker killed in re-score job 4 of 8 and restarted; merit hash, raw scores, marks and ranks identical to a clean run | 42 | CI run 50502349210 |
+| 12 | **PASS** | 3,000 candidates; nobody saw a result a second early; at the minute, with scoring and admit-cards held down, 20 candidates read correct results; rebuild from history identical | 42 | CI run 50502349210 |
+| 13 | **PASS** | 20,000 SMS recipients (not 9 lakh); at most 100 SMS a second; 1.94% dropped silently, all found and reached on WhatsApp; no duplicates; sms-worker killed and restarted | 42 | CI runs 50488720916, 50502349210 |
+| 16 | **PASS** | 2,000 sheets with 1 corrupt image per batch; alert once each; the rest scored | 42 | CI run 50502349210 |
+| 19 (random sequences) | **PASS** | 4 fast-check runs of 4 to 8 steps at 600 candidates; invariants 2 to 4 after every step | 42 | CI run 50502349210 |
+| 6, 8, 14, 15, 17, 18 | not built yet (M8) | | | |
 
 Not yet measured: scenario 4 at the full 9 lakh cards (a `workflow_dispatch` input), and peak memory during a run.
 

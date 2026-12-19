@@ -26,6 +26,7 @@ Services refuse to start in `APP_ENV=demo` while any secret still has a `dev-onl
 | Measured | Scale | Where |
 |---|---|---|
 | 20,000 cards in 118 s, 169 a second, with one card-worker really killed halfway and restarted | 20,000, 2 card-workers | CI run 50488720916, commit eb647ad |
+| 20,000 cards in 155 s, 129 a second, same fault | 20,000 | CI run 50502349210, commit 6ebc00f |
 | 14 cards a second | 2,000 | owner's machine |
 
 ## Result day
@@ -53,12 +54,21 @@ Rates and windows are configuration (`x-notify-config` in `docker-compose.yml`):
 
 At 100 SMS a second, 9 lakh SMS take 9,000 s (2.5 hours); within a 30-minute deadline, SMS can reach 1.8 lakh and WhatsApp takes the rest. Not yet measured at 9 lakh.
 
+## Result lookups under load
+
+| Measured | Scale | Where |
+|---|---|---|
+| k6, 300 requests a second for 60 s straight to the results service (80% `/results/me` with a candidate login, 20% QR checks): 18,002 requests, 0 failed, median 1.44 ms, p95 2.72 ms, max 46.5 ms | 3,000 demo candidates, one results container (192 MiB limit) | CI run 50502349210, commit 6ebc00f |
+
+This is a scaled-down test on one CI runner: one candidate's lookup repeated, not 9 lakh different candidates, and no web proxy or tunnel in the path.
+
 ## Memory
 
 | Measured | Where |
 |---|---|
 | After the quick scenarios, 22 containers: Postgres 187 MiB, MinIO 210 MiB, RabbitMQ 178 MiB, each Node process 25 to 57 MiB | CI run 50486456560, commit e9f0edc |
+| After all quick scenarios, 28 containers: Postgres 202 MiB, RabbitMQ 182 MiB, MinIO 107 MiB, Redis 5 MiB, each Node process 25 to 57 MiB; about 1.5 GiB in all | CI run 50502349210, commit 6ebc00f |
 
 ## Not measured yet
 
-Load test of result lookups (k6), scenario 4 and scenario 13 at 9 lakh, and cost of a cloud deployment.
+Scenario 4 and scenario 13 at 9 lakh, peak memory during a run, and the cost of a cloud deployment.

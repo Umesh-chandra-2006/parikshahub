@@ -175,3 +175,5 @@ A plain **control room** page shows queue depths, worker health, invariant statu
 19. **Scenario 13 defaults to 20,000 recipients in CI**; 9 lakh is a workflow_dispatch input (`scale13`), which at 100 SMS a second takes at least 2.5 hours.
 20. **Random sequences are scenario 19** in the runner (4 fast-check runs of 4 to 8 steps at 600 candidates in CI).
 21. **Scenario 3 at reduced scale** cancels the centre whose candidate count is closest to 3% of the world (900 at 30,000, the CI default).
+22. **Phase 3 closed with tag `v2-strong` on 6ebc00f** (Sat 19 Dec, about 22:45 IST), CI run 50502349210. Phase 4 starts from there.
+23. **The demo site on the owner's machine holds 1,500 candidates**, not 9,000: demo loading there runs at under one sheet a second. CI's demo step uses 3,000.

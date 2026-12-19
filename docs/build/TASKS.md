@@ -33,10 +33,12 @@ Status: `todo`, `doing`, `done`, `blocked`. "done" means proven by a passing tes
 - done: M6 results read model (results service, results-projector, rebuild from history, down switch): scenarios 12, 11, 16 PASS in CI (run 50488720916)
 - done: real kills (init: true, boot counter); scenario 4 re-proven with a real restart
 - done: M7 notifications (sms, whatsapp, webhook workers; vendor and department simulators): scenario 13 PASS in CI at 20,000
-- written, in CI: objections and refunds (scenario 9), centre cancellation (scenario 3), photo-change reissue (scenario 5), random sequences (scenario 19)
+- done: objections and refunds (9), centre cancellation (3), photo-change reissue (5), random sequences (19): PASS in CI run 50502349210
+- done: tag v2-strong on 6ebc00f
+- done: k6 load test of result lookups in CI; docs/operations.md with measured numbers
+- done: deploy-local.sh on the owner's machine, URL in README (demo holds 1,500 candidates there)
+- todo: find why scenario 9 checked early in 3 CI runs (see PROGRESS Known bugs)
 - todo: scenario 13 at 9 lakh (workflow_dispatch input scale13)
-- todo: deploy-local.sh on the owner's machine, URL in README; docs/operations.md
-- todo: tag v2-strong when 3, 5, 9, 11, 12, 13, 16 and the random sequences pass in one CI run
 
 ## Phase 4 (tag `v3-outstanding`)
 - todo: M8: scenarios 18, 15, 17, 14, then 8, 6; audit service and trace lookup

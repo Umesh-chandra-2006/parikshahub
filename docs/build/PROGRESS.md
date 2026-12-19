@@ -2,6 +2,8 @@
 
 ## What works (proven by a passing test)
 
+- **Tag `v2-strong` on 6ebc00f: every scenario built so far passed in one CI run (50502349210), all four jobs green.** Scenarios 1, 2 (9 lakh), 3 (30,000; 921 moved), 4 (20,000 cards, real kill), 5 (10,000), 7, 9 (12,000 objections; 3,537 refunds once each from 7,074 refund calls), 10, 11, 12, 13 (20,000), 16 and 19 (random sequences: 4 runs, invariants 2 to 4 after every step), demo data, the k6 load test (300 lookups a second for 60 s: p95 2.72 ms, 0 errors of 18,002) and the deploy check.
+
 - **Clean clone to running platform with one command**, in GitHub Actions: Postgres (one database and role per service), Redis, RabbitMQ, MinIO, 6 services, 6 kinds of worker (card-worker with 2 replicas), 2 simulators and the web front end, 19 containers. `docker compose up -d --wait` took 28 s after the image build (282b37a).
 - **Scenario 1 (payments): PASS.** One gateway charge, one order, one ledger entry and one `fee.settled` per applicant, with true duplicate and distinct callback IDs and a callback an hour late on the platform clock.
 - **Scenario 2 (allocation): PASS at 9 lakh** (re-verified this session at 0c9c23c). No overfill, every ground-floor and scribe need met, identical input and output hashes on the verify run.
@@ -46,6 +48,13 @@
 | Deploy check | **FAIL** | | | e9f0edc, eb647ad | CI runs 50486456560, 50488720916 | results refused to start in demo: the deploy script did not generate the new database passwords; fixed in 8086037 |
 | Scenarios 1, 4, 7, 11, 12, 13, 16; demo data; unit | PASS | as in the rows above; 13 at 20,000 | 42 | eb647ad | CI run 50488720916 | 4: 118 s for 20,000 cards with a real kill |
 | Local: scenario 16 | PASS | 300 sheets | 42 | e9f0edc | owner's machine | 404 s |
+| **All scenarios, one commit** | **PASS**: 1, 2 (900,000), 3 (30,000), 4 (20,000 cards, 155 s, real kill: starts 2 -> 3), 5 (10,000), 7, 9 (12,000), 10, 11, 12, 13 (20,000), 16, 19; k6; demo data; deploy check | as listed | 42 | 6ebc00f (tag `v2-strong`) | CI run 50502349210 | scenario 9 708 s, 3 441 s, 19 176 s |
+| Scenario 9 | **FAIL** three times: checked after only 20 of 3,537 refund calls | 12,000 | 42 | 8b927e9, 2ee2b34, 8fdaadd | CI runs 50497335578, 50498802400, 50500793308 | passed in run 50497153594 (e80fd5d) before and in 50502349210 after; cause not found, see Known bugs |
+| Scenario 9 | **FAIL** | 12,000 | 42 | 49fd79c | CI run 50494910996 | a real bug: one slow refund held up the others in its message until dead-lettered (fixed in 49fd79c for later runs); found first at 400 on the owner's machine |
+| Scenario 12 | **FAIL** (2 of 20 "wrong") | 3,000 | 42 | 49fd79c to 2ee2b34 | CI runs 50494910996, 50497153594 | a test bug: exact comparison of c / 100 * 100 with c; fixed in 8fdaadd |
+| Scenario 11 | **FAIL** on "same normalisation versions" (v1->v2 vs v2->v3) | 3,000 | 42 | 57fed24 | CI run 50491036710 | scores, marks and merit hash identical; the check now compares normalisation content (49fd79c) |
+| Local: scenario 9 | FAIL (4 of 130 refunds done, 10 dead letters), then PASS after the fix | 400 | 42 | 8086037, then 49fd79c | owner's machine | 617 s, 570 s |
+| Local test-first: scenario 5 | FAIL as expected: no reissued card | 300 | 42 | image before 8086037 | owner's machine | 642 s |
 | Local test-first: scenario 3 | FAIL as expected: `POST /admin/centres/1/cancel` 404 (not built) | 300 | 42 | image before 8086037 | owner's machine | 53 s |
 | Test-first run | scenarios 4, 7, 10 FAIL as expected | | 42 | c43668d | CI run 50457635036 | the services did not exist yet; the runner timed out waiting for them |
 
@@ -84,6 +93,10 @@ Build decisions are recorded in `docs/solution.md` section 2 (items 11 and 13 to
 - **Flaky until proven otherwise:** `ECONNRESET` / `fetch failed` between Node clients and servers (keep-alive race) failed the demo-data step twice in CI (runs 50460235042, 50470006059). Fixed by raising the servers' keep-alive timeout to 65 s; not yet proven by repeated runs.
 - A `deadlock detected` was seen once in scan-worker (CI run 50470006059); the message was retried and processed. Not yet investigated.
 - Bulk seeding at 9 lakh takes 13 to 26 minutes in CI, because the challan import settles one applicant at a time.
+
+- **Scenario 9 at 12,000 checked too early in 3 CI runs** (only 20 refund calls made when the platform looked settled). It passed before and after. The cause is not found: `waitSettled` should have seen the unacknowledged refund messages. 2ee2b34 made "settled" stricter (2.8 s quiet, broker statistics every second) and 6ebc00f makes scenario 9 wait for its own end state and log the gap; the log line is not in the CI annotations, so whether the gap still happens is unknown. If `waitSettled` can return early, other scenarios' invariant checks could also run early.
+- The scanning reset can hit a Postgres deadlock while the scan-worker is still busy (seen once, on the owner's machine); repeating the reset works.
+- Scenario 13 is proven at 20,000 recipients, not 9 lakh.
 
 ## Local machine (measured 19 Dec)
 

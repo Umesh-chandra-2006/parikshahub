@@ -2,7 +2,7 @@
 
 A platform that takes a state recruitment exam from application to final selection: fees, centre allocation, admit cards, answer-sheet scanning, scoring, answer-key objections, result publication and notifications. It is built to keep ten invariants true through retries, crashes, duplicates and reordering.
 
-> **Status: modules M0 to M7 built (Minimum level tagged `v1-minimum`; Strong level in progress).** Applications, payments, allocation, admit cards, scanning, scoring, a results read model, notifications (SMS, WhatsApp, department webhooks) and answer-key objections with refunds, with their workers and simulators, and a plain web front end. [docs/build/PROGRESS.md](docs/build/PROGRESS.md) records which scenarios pass, with the commit, scale and seed of the run that proved it.
+> **Status: modules M0 to M7 built. Minimum level tagged `v1-minimum`, Strong level tagged `v2-strong` (CI run 50502349210).** Applications, payments, allocation, admit cards, scanning, scoring, a results read model, notifications (SMS, WhatsApp, department webhooks) and answer-key objections with refunds, with their workers and simulators, and a plain web front end. [docs/build/PROGRESS.md](docs/build/PROGRESS.md) records which scenarios pass, with the commit, scale and seed of the run that proved it.
 
 ## Quick start
 
