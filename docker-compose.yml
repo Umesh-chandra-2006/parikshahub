@@ -208,6 +208,7 @@ services:
       <<: [*app-env, *s3]
       DATABASE_URL: postgres://admit_cards:${PG_PASS_ADMIT_CARDS:-dev-only-admit_cards}@postgres:5432/admit_cards
       QR_SIGNING_KEY: ${QR_SIGNING_KEY:-dev-only-qr-signing}
+      DB_POOL_MAX: "10"   # card status checks during a release (scenario 6)
     ports: ["8084:8080"]
 
   # Two copies by default; scale with: docker compose up -d --scale card-worker=4

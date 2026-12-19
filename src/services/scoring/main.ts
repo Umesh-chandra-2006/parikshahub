@@ -100,7 +100,9 @@ export async function main(): Promise<void> {
     const now = await currentInputs(async (q) => (await db.execute(sql.raw(q))).rows);
     const current = !!norm && complete && norm.inputHash === now.inputHash;
     const sum = (f: string) => perShift.reduce((t: number, s: any) => t + s[f], 0);
-    return { perShift, awaitingAttendance: sum('awaitingAttendance'), flaggedAbsent: sum('flaggedAbsent'), latestNormalisation: norm ? { ...norm } : null, latestNormalisationIsCurrent: current, publications: pubs };
+    const lastAttempt = JSON.parse((await redis.get('normalise:last')) ?? 'null');
+    return { perShift, awaitingAttendance: sum('awaitingAttendance'), flaggedAbsent: sum('flaggedAbsent'), latestNormalisation: norm ? { ...norm } : null, latestNormalisationIsCurrent: current,
+      complete, lastNormaliseAttempt: lastAttempt, publications: pubs };
   }
 
   app.get('/admin/scoring/status', requireRole('controller', 'reviewer', 'subject_expert'), h(async (_req, res) => res.json(await status())));

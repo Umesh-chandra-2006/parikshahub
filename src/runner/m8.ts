@@ -698,10 +698,13 @@ export const s6: Scenario = {
     checks.push(check('nothing fell over: no request failed, timed out or was turned away', finished && errors.length === 0 && requests > K,
       `${requests} requests (${Math.round(requests / secs)} a second); ${errors.length} failed ${errors.slice(0, 3).join('; ')}; latency p50 ${pct(0.5)} ms, p95 ${pct(0.95)} ms, max ${pct(1)} ms`));
     const all = [...views.values()];
+    // Every answer says where the card is: not released yet, its place in the queue, or ready (with the centre and seat).
+    const says = (x: View & Record<string, any>) => x.state === 'not_released' || (x.state === 'queued' && typeof x.cardsAhead === 'number' && /ahead/.test(x.message ?? '')) || (x.state === 'ready');
+    const allSay = all.filter((v) => v.length > 0 && v.every(says) && v.at(-1)!.state === 'ready').length;
     const sawWait = all.filter((v) => v.length > 1 && v.slice(0, -1).every((x) => x.state === 'not_released' || x.state === 'queued')).length;
-    const sawQueue = all.filter((v) => v.some((x) => x.state === 'queued' && typeof x.cardsAhead === 'number' && /ahead/.test(x.message ?? ''))).length;
-    checks.push(check('each candidate saw where their card was (not released yet, or how many cards are ahead) until it was ready', sawWait === K && sawQueue > K / 2,
-      `${sawWait} of ${K} saw a waiting state before ready; ${sawQueue} saw their place in the queue`));
+    const sawQueue = all.filter((v) => v.some((x) => x.state === 'queued')).length;
+    checks.push(check('every answer told the candidate where their card was (not released yet, how many cards are ahead, or ready), ending in ready', allSay === K && sawQueue > K / 2,
+      `${allSay} of ${K}; ${sawWait} saw a waiting state before ready (the others' first answer came after their card was made); ${sawQueue} saw their place in the queue`));
     const rising = all.filter((v) => v.some((x, i) => i > 0 && x.state === 'queued' && v[i - 1].state === 'queued' && x.cardsAhead! > v[i - 1].cardsAhead!)).length;
     const firstAhead = all.map((v) => v.find((x) => x.state === 'queued')?.cardsAhead).filter((n): n is number => n !== undefined).sort((a, b) => a - b);
     checks.push(check('the place in the queue only goes down', rising === 0, `${rising} candidates saw it rise; first places seen from ${firstAhead[0]} to ${firstAhead.at(-1)}`));

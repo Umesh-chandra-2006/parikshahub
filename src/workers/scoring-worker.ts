@@ -72,8 +72,13 @@ export async function main(): Promise<void> {
   };
   const check = async () => {
     await busy(1).catch(() => {});
-    await maybeNormalise(pool, fetchMeritData, { faultShift: await faultShift() })
-      .then((r) => r.status === 'computed' && log.info('normalisation version computed', r))
+    await faultShift()
+      .then((f) => maybeNormalise(pool, fetchMeritData, { faultShift: f }))
+      .then(async (r) => {
+        // The last attempt and its answer, so status (and a stuck test) can say why nothing was computed.
+        await redis.set('normalise:last', JSON.stringify({ at: clock.now().toISOString(), ...r }));
+        if (r.status === 'computed') log.info('normalisation version computed', r);
+      })
       .catch((e) => log.error('normalisation failed, will retry', { err: String(e) }))
       .finally(() => busy(-1).catch(() => {}));
   };

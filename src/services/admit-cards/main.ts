@@ -179,21 +179,19 @@ export async function main(): Promise<void> {
   const app = makeApp();
 
   /** Where a candidate's card is: the helpdesk question "where is my admit card?". */
+  // One query (seat, current card, and the cards ahead of it), because thousands ask at once during a release (scenario 6).
   async function cardStatus(candidateId: string) {
-    const [seat] = await db.select().from(seats).where(eq(seats.candidateId, candidateId));
-    const [card] = await db
-      .select()
-      .from(cards)
-      .where(and(eq(cards.candidateId, candidateId), inArray(cards.status, ['pending', 'generated'])));
-    if (!seat) return { state: 'no_seat', message: 'No seat yet: the allocation has not been published for you.' };
-    if (!card) return { state: 'not_released', message: 'Admit cards have not been released yet.' };
-    const base = { cardVersion: card.version, centreCode: card.centreCode, district: card.district, shift: card.shift, seatNo: card.seatNo };
-    if (card.status === 'generated') return { state: 'ready', ...base, generatedAt: card.generatedAt };
-    const ahead = (
-      await db.execute(sql`select count(*)::int as n from cards where status = 'pending' and priority = ${card.priority}
-        and queue_seq < ${card.queueSeq}`)
-    ).rows[0] as { n: number };
-    return { state: 'queued', ...base, queue: card.priority, cardsAhead: ahead.n, message: `Your card is being prepared; ${ahead.n} cards are ahead of it.` };
+    const [r] = (await db.execute(sql`select s.candidate_id is not null as "hasSeat", c.status, c.version, c.centre_code as "centreCode", c.district, c.shift,
+        c.seat_no as "seatNo", c.generated_at as "generatedAt", c.priority,
+        case when c.status = 'pending' then (select count(*)::int from cards x where x.status = 'pending' and x.priority = c.priority and x.queue_seq < c.queue_seq) end as ahead
+      from (select ${candidateId}::uuid as id) me
+      left join seats s on s.candidate_id = me.id
+      left join cards c on c.candidate_id = me.id and c.status in ('pending', 'generated')`)).rows as any[];
+    if (!r?.hasSeat) return { state: 'no_seat', message: 'No seat yet: the allocation has not been published for you.' };
+    if (!r.status) return { state: 'not_released', message: 'Admit cards have not been released yet.' };
+    const base = { cardVersion: r.version, centreCode: r.centreCode, district: r.district, shift: r.shift, seatNo: r.seatNo };
+    if (r.status === 'generated') return { state: 'ready', ...base, generatedAt: r.generatedAt };
+    return { state: 'queued', ...base, queue: r.priority, cardsAhead: r.ahead, message: `Your card is being prepared; ${r.ahead} cards are ahead of it.` };
   }
 
   app.get(

@@ -54,10 +54,16 @@ export async function publishKeys(keys: Record<number, string[]>, kind: 'provisi
 }
 
 export async function currentNormalisation(reviewer: string, what: string, finalOnly = false) {
+  let last: any;
   return waitFor(what, async () => {
     const s = await ok('GET', `${urls.scoring()}/admin/scoring/status`, { token: reviewer });
+    last = s;
     return s.latestNormalisationIsCurrent && (!finalOnly || s.perShift.every((p: any) => p.kind === 'final')) ? s.latestNormalisation : null;
-  }, 600_000, 1000);
+  }, 600_000, 1000).catch((e) => {
+    // Say why: scoring's view of every shift and the worker's last answer.
+    throw new Error(`${(e as Error).message}; status: complete ${last?.complete}, latest v${last?.latestNormalisation?.version ?? '-'} current ${last?.latestNormalisationIsCurrent}, ` +
+      `last attempt ${JSON.stringify(last?.lastNormaliseAttempt)}, shifts ${JSON.stringify(last?.perShift)}`);
+  });
 }
 
 export async function pages<T>(url: (offset: number) => string, field: string, reviewer: string): Promise<T[]> {
