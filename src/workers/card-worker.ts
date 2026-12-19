@@ -89,8 +89,14 @@ export async function main(): Promise<void> {
           .update(cards)
           .set({ status: 'generated', pdfKey: d.pdfKey, pdfSha256: d.sha, photoVersion: d.photoVersion, generatedAt: clock.now() })
           .where(and(eq(cards.id, d.id), eq(cards.status, 'pending')))
-          .returning({ cardId: cards.id, candidateId: cards.candidateId, version: cards.version, centreId: cards.centreId, shift: cards.shift });
-        if (u) issued.push(u);
+          .returning({ cardId: cards.id, candidateId: cards.candidateId, version: cards.version, centreId: cards.centreId, shift: cards.shift,
+            centreCode: cards.centreCode, district: cards.district, seatNo: cards.seatNo, qrToken: cards.qrToken });
+        // The read model gets a hash of the QR token, never the token or the signing key:
+        // it can recognise a genuine card but cannot make one.
+        if (u) {
+          const { qrToken, ...rest } = u;
+          issued.push({ ...rest, applicationNo: info.get(u.candidateId)!.applicationNo, qrTokenSha256: createHash('sha256').update(qrToken).digest('hex') });
+        }
       }
       if (issued.length > 0) await emit(tx, makeEvent('cards.issued', 1, issued[0].cardId, 1, { cards: issued }));
     });

@@ -48,7 +48,8 @@ export async function checkInvariants(reviewer: string): Promise<Check[]> {
     });
   }
 
-  const up = new Set(await running(['scanning', 'scoring', 'admitCards'] as const));
+  const up = new Set(await running(['scanning', 'scoring', 'admitCards', 'results'] as const));
+  const res = up.has('results') ? await ok('GET', `${urls.results()}/admin/invariants`, { token: reviewer }) : null;
   const scan = up.has('scanning') ? await ok('GET', `${urls.scanning()}/admin/invariants`, { token: reviewer }) : null;
   const score = up.has('scoring') ? await ok('GET', `${urls.scoring()}/admin/invariants`, { token: reviewer }) : null;
 
@@ -70,17 +71,37 @@ export async function checkInvariants(reviewer: string): Promise<Check[]> {
   else if (score.invariant5.checks.scores === 0) out.push({ n: 5, name: NAMES[4], status: 'N/A', detail: 'no marks in this scenario' });
   else out.push({ n: 5, name: NAMES[4], status: score.invariant5.ok ? 'PASS' : 'FAIL', detail: JSON.stringify(score.invariant5.checks) });
   // 6 and 7: over every publication (scoring side; the results read model comes in M6).
+  // 6 and 7: over every publication, in scoring (the record) and in the results read model (what candidates see).
   for (const [n, k] of [[6, 'invariant6'], [7, 'invariant7']] as const) {
     if (!score) out.push(notBuilt(n, 'scoring not running'));
     else if (!score[k].applicable) out.push({ n, name: NAMES[n - 1], status: 'N/A', detail: 'no publication yet' });
-    else out.push({ n, name: NAMES[n - 1], status: score[k].ok ? 'PASS' : 'FAIL', detail: `${JSON.stringify(score[k].checks)} (scope: scoring publications; read model in M6)` });
+    else {
+      // The read model must hold every publication scoring made, and pass its own checks.
+      const readOk = !res || (res[k].ok && (k !== 'invariant6' || res[k].checks.publications === score[k].checks.publications));
+      out.push({
+        n,
+        name: NAMES[n - 1],
+        status: score[k].ok && readOk ? 'PASS' : 'FAIL',
+        detail: `scoring ${JSON.stringify(score[k].checks)}${res ? `; results read model ${JSON.stringify(res[k].checks)}` : '; results read model not running'}`,
+      });
+    }
   }
   // 8: admit cards (selections arrive with M6/M7).
   if (!up.has('admitCards')) out.push(notBuilt(8, 'admit-cards not running'));
   else {
     const cards = await ok('GET', `${urls.admitCards()}/admin/invariants`, { token: reviewer });
     if (cards.checks.currentCards === 0 && cards.checks.supersededChecked === 0) out.push({ n: 8, name: NAMES[7], status: 'N/A', detail: 'no admit cards yet' });
-    else out.push({ n: 8, name: NAMES[7], status: cards.ok ? 'PASS' : 'FAIL', detail: `${JSON.stringify(cards.checks)} (scope: admit cards; selections in M7)` });
+    else {
+      // The read model must agree: as many valid cards as admit cards has generated, none valid twice.
+      const prog = await ok('GET', `${urls.admitCards()}/admin/cards/progress`, { token: reviewer });
+      const readOk = !res || (res.invariant8.ok && res.invariant8.checks.validCards === prog.generated);
+      out.push({
+        n: 8,
+        name: NAMES[7],
+        status: cards.ok && readOk ? 'PASS' : 'FAIL',
+        detail: `${JSON.stringify(cards.checks)}${res ? `; results read model ${JSON.stringify(res.invariant8.checks)}, admit cards generated ${prog.generated}` : ''} (scope: admit cards; selections in M7)`,
+      });
+    }
   }
   out.push(notBuilt(9, 'M7 notifications'));
 
@@ -111,18 +132,19 @@ async function probeOwnership(_reviewer: string): Promise<Check> {
   if (own.status !== 200 || own.body.id !== a.candidateId) problems.push(`own record: HTTP ${own.status}`);
   const adminTry = await call('GET', `${urls.payments()}/admin/fees/${b.candidateId}`, { token: a.token });
   if (adminTry.status !== 403) problems.push(`candidate used finance endpoint: HTTP ${adminTry.status}`);
-  const up = await running(['admitCards', 'scanning', 'scoring'] as const);
+  const up = await running(['admitCards', 'scanning', 'scoring', 'results'] as const);
   const staffOnly: [string, string][] = [
     ['admitCards', `${urls.admitCards()}/admin/cards/${b.candidateId}`],
     ['scanning', `${urls.scanning()}/admin/sheets?candidateId=${b.candidateId}`],
     ['scoring', `${urls.scoring()}/admin/marks?normVersion=1`],
+    ['results', `${urls.results()}/admin/results/summary`],
   ];
   for (const [svc, u] of staffOnly) {
     if (!up.includes(svc as never)) continue;
     const r = await call('GET', u, { token: a.token });
     if (r.status !== 403) problems.push(`candidate used a staff endpoint on ${svc}: HTTP ${r.status}`);
   }
-  for (const [svc, u] of [['admitCards', `${urls.admitCards()}/cards/me/pdf`], ['scanning', `${urls.scanning()}/sheets/me/0/image`], ['scoring', `${urls.scoring()}/scores/me`]]) {
+  for (const [svc, u] of [['admitCards', `${urls.admitCards()}/cards/me/pdf`], ['scanning', `${urls.scanning()}/sheets/me/0/image`], ['scoring', `${urls.scoring()}/scores/me`], ['results', `${urls.results()}/results/me`], ['results', `${urls.results()}/cards/me`]]) {
     if (!up.includes(svc as never)) continue;
     const r = await call('GET', u);
     if (r.status !== 401) problems.push(`anonymous read on ${svc}: HTTP ${r.status}`);

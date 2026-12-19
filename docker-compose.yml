@@ -61,6 +61,8 @@ services:
       PG_PASS_ADMIT_CARDS: ${PG_PASS_ADMIT_CARDS:-dev-only-admit_cards}
       PG_PASS_SCANNING: ${PG_PASS_SCANNING:-dev-only-scanning}
       PG_PASS_SCORING: ${PG_PASS_SCORING:-dev-only-scoring}
+      PG_PASS_RESULTS: ${PG_PASS_RESULTS:-dev-only-results}
+      PG_PASS_NOTIFICATIONS: ${PG_PASS_NOTIFICATIONS:-dev-only-notifications}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./infra/postgres/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
@@ -256,6 +258,31 @@ services:
       APPLICATIONS_URL: http://applications:8080
     healthcheck: { disable: true }
 
+  # ---------- module 6: results read model ----------
+  # Answers result lookups, card status and QR checks from its own database,
+  # so it keeps working while scoring and admit-cards are down.
+  results:
+    <<: *app
+    profiles: [all, m6]
+    command: ["results"]
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgres://results:${PG_PASS_RESULTS:-dev-only-results}@postgres:5432/results
+      SCORING_URL: http://scoring:8080
+      ADMIT_CARDS_URL: http://admit-cards:8080
+    ports: ["8087:8080"]
+
+  results-projector:
+    <<: *app
+    profiles: [all, m6]
+    command: ["results-projector"]
+    mem_limit: 160m
+    environment:
+      <<: *app-env
+      NODE_OPTIONS: --max-old-space-size=112
+      DATABASE_URL: postgres://results:${PG_PASS_RESULTS:-dev-only-results}@postgres:5432/results
+    healthcheck: { disable: true }
+
   # ---------- web front end (candidate, staff, control room) ----------
   web:
     <<: *app
@@ -271,6 +298,7 @@ services:
       ADMIT_CARDS_URL: http://admit-cards:8080
       SCANNING_URL: http://scanning:8080
       SCORING_URL: http://scoring:8080
+      RESULTS_URL: http://results:8080
       RABBIT_API_URL: http://rabbitmq:15672
       RABBIT_PASS: ${RABBIT_PASS:-dev-only-rabbit}
     depends_on:
@@ -295,6 +323,7 @@ services:
       ADMIT_CARDS_URL: http://admit-cards:8080
       SCANNING_URL: http://scanning:8080
       SCORING_URL: http://scoring:8080
+      RESULTS_URL: http://results:8080
       GATEWAY_URL: http://gateway-sim:8080
       HUB_URL: http://hub-sim:8080
       RABBIT_API_URL: http://rabbitmq:15672

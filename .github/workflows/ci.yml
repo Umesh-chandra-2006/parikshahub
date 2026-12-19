@@ -64,6 +64,15 @@ jobs:
       - name: Scenario 10 (revised key)
         if: always() && steps.up.outcome == 'success'
         run: bash scripts/ci-step.sh scenario-10 docker compose run --rm runner scenario 10 --seed 42
+      - name: Scenario 12 (results at the minute, scoring and admit-cards stopped)
+        if: always() && steps.up.outcome == 'success'
+        run: bash scripts/ci-step.sh scenario-12 docker compose run --rm runner scenario 12 --seed 42
+      - name: Scenario 11 (scoring worker killed during re-scoring)
+        if: always() && steps.up.outcome == 'success'
+        run: bash scripts/ci-step.sh scenario-11 docker compose run --rm runner scenario 11 --seed 42
+      - name: Scenario 16 (corrupt sheet images)
+        if: always() && steps.up.outcome == 'success'
+        run: bash scripts/ci-step.sh scenario-16 docker compose run --rm runner scenario 16 --seed 42
       - name: Memory used by each container
         if: always()
         run: |

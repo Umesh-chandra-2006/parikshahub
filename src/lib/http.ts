@@ -1,7 +1,8 @@
 // Express helpers shared by every service: trace IDs, auth, errors, and the
 // reviewer-only control endpoints (clock).
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { env } from './config.js';
+import { APP_ENV, env } from './config.js';
+import { addOpsRoutes } from './ops.js';
 import { verifyToken, type Principal, type Role } from './auth.js';
 import { withTrace, newId } from './trace.js';
 import { advanceClock, clock, setClockTo } from './clock.js';
@@ -81,6 +82,8 @@ export function makeApp(): express.Express {
       res.json({ now: new Date(now).toISOString(), nowMs: now });
     }),
   );
+  // Alerts and the down switch (src/lib/ops.ts); faults only where resets are allowed.
+  addOpsRoutes(app, requireRole, h, () => APP_ENV === 'local' || APP_ENV === 'ci' || process.env.DEMO_RESET_ENABLED === 'true');
   return app;
 }
 
@@ -88,7 +91,7 @@ export function makeApp(): express.Express {
 export function finishApp(app: express.Express): void {
   app.use((_req, _res, next) => next(new HttpError(404, 'not found')));
   app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
-    const status = err instanceof HttpError ? err.status : 500;
+    const status = err instanceof HttpError ? err.status : typeof (err as { status?: unknown })?.status === 'number' ? (err as { status: number }).status : 500;
     if (status >= 500) log.error('request failed', { path: req.path, err: String(err) });
     res.status(status).json({ error: err instanceof Error ? err.message : String(err), traceId: req.traceId });
   });

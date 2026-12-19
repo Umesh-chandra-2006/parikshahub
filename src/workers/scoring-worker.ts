@@ -99,9 +99,12 @@ export async function main(): Promise<void> {
       if (!key) throw new Error(`key ${p.shift}/${p.keyVersion} not found`);
       const n = await db.transaction(async (tx) => {
         const rows = await tx.select().from(sheets).where(and(inArray(sheets.sheetId, p.sheetIds), isNotNull(sheets.answers)));
-        return scoreRows(tx, rows, p.shift, p.keyVersion, key.items);
+        const scored = await scoreRows(tx, rows, p.shift, p.keyVersion, key.items);
+        // Crash switch: counted per job, fired with this job's scores written but not committed,
+        // so a kill really lands halfway through a job (Postgres rolls it back; the job is redelivered).
+        await countJobAndMaybeCrash(redis, 'scoring-worker');
+        return scored;
       });
-      await countJobAndMaybeCrash(redis, 'scoring-worker');
       log.info('scored a batch', { shift: p.shift, keyVersion: p.keyVersion, sheets: p.sheetIds.length, newScores: n });
       soon();
     },

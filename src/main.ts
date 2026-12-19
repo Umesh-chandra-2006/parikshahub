@@ -12,6 +12,8 @@ const components: Record<string, () => Promise<{ main: (args: string[]) => Promi
   'scan-worker': () => import('./workers/scan-worker.js'),
   scoring: () => import('./services/scoring/main.js'),
   'scoring-worker': () => import('./workers/scoring-worker.js'),
+  results: () => import('./services/results/main.js'),
+  'results-projector': () => import('./workers/results-projector.js'),
   'gateway-sim': () => import('./simulators/gateway.js'),
   'hub-sim': () => import('./simulators/hub.js'),
   web: () => import('./web/server.js'),

@@ -14,11 +14,11 @@ const check = (name: string, pass: boolean, detail = ''): StepCheck => ({ name, 
 const QUESTIONS = 150;
 const LETTERS = ['A', 'B', 'C', 'D'];
 
-type Person = { candidateId: string; applicationNo: string; token: string; dob: string };
-type Seat = { candidateId: string; applicationNo: string; centreId: number; shift: number; seatNo: number };
+export type Person = { candidateId: string; applicationNo: string; token: string; dob: string };
+export type Seat = { candidateId: string; applicationNo: string; centreId: number; shift: number; seatNo: number };
 
 /** Candidates who apply through the public form (with passwords), fee waived so they are eligible at once. */
-async function publicCandidates(k: number, tag: string): Promise<Person[]> {
+export async function publicCandidates(k: number, tag: string): Promise<Person[]> {
   const out: Person[] = [];
   for (let i = 0; i < k; i++) {
     const dob = `1998-0${(i % 9) + 1}-1${i % 9}`;
@@ -31,7 +31,7 @@ async function publicCandidates(k: number, tag: string): Promise<Person[]> {
 }
 
 /** A small generated photo: a PNG with a coloured square. */
-function photo(seed: number): Buffer {
+export function photo(seed: number): Buffer {
   const png = new PNG({ width: 48, height: 60 });
   for (let i = 0; i < png.data.length; i += 4) {
     png.data[i] = (seed * 50) % 255;
@@ -42,7 +42,7 @@ function photo(seed: number): Buffer {
   return PNG.sync.write(png);
 }
 
-async function publishAllocation(reviewer: string, log: (s: string) => void): Promise<{ placed: number }> {
+export async function publishAllocation(reviewer: string, log: (s: string) => void): Promise<{ placed: number }> {
   const { runId } = await ok('POST', `${urls.allocation()}/admin/allocation/runs`, { token: reviewer, body: { mode: 'publish' } });
   const run = await waitFor(
     'allocation run',
@@ -58,7 +58,7 @@ async function publishAllocation(reviewer: string, log: (s: string) => void): Pr
   return run;
 }
 
-async function allSeats(reviewer: string): Promise<Seat[]> {
+export async function allSeats(reviewer: string): Promise<Seat[]> {
   const out: Seat[] = [];
   for (let offset = 0; ; offset += 10_000) {
     const page = (await ok('GET', `${urls.allocation()}/admin/allocation/seats?offset=${offset}&limit=10000`, { token: reviewer })).seats as Seat[];
@@ -150,7 +150,7 @@ export const s4: Scenario = {
 
 // ---------------------------------------------------------------- scenario 7
 /** Random answers for a candidate: an ability, then per question correct / blank / wrong / multiple. */
-function answersFor(seed: number, i: number, key?: string[]): string {
+export function answersFor(seed: number, i: number, key?: string[]): string {
   const r = rng(seed * 7919 + i);
   const ability = 0.3 + r() * 0.6;
   let s = '';
@@ -165,9 +165,9 @@ function answersFor(seed: number, i: number, key?: string[]): string {
   return s;
 }
 
-type Batch = { hubId: string; batchId: string; shift: number; centreId: number; sheets: { candidateId: string; answers: string }[] };
+export type Batch = { hubId: string; batchId: string; shift: number; centreId: number; sheets: { candidateId: string; answers: string; corrupt?: boolean }[] };
 
-function makeBatches(seats: Seat[], centres: { id: number; district: number }[], answers: Map<string, string>, tag: string): Batch[] {
+export function makeBatches(seats: Seat[], centres: { id: number; district: number }[], answers: Map<string, string>, tag: string): Batch[] {
   const district = new Map(centres.map((c) => [c.id, c.district]));
   const groups = new Map<string, Batch>();
   for (const s of seats) {
@@ -180,7 +180,7 @@ function makeBatches(seats: Seat[], centres: { id: number; district: number }[],
   return [...groups.values()];
 }
 
-async function uploadAll(batches: Batch[], parallel = 4): Promise<void> {
+export async function uploadAll(batches: Batch[], parallel = 4): Promise<void> {
   let next = 0;
   await Promise.all(
     Array.from({ length: parallel }, async () => {
@@ -256,7 +256,7 @@ export const s7: Scenario = {
 };
 
 // ---------------------------------------------------------------- scenario 10
-function makeKey(seed: number, shift: number): string[] {
+export function makeKey(seed: number, shift: number): string[] {
   const r = rng(seed * 31 + shift + 1);
   return Array.from({ length: QUESTIONS }, () => LETTERS[Math.floor(r() * 4)]);
 }

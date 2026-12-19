@@ -14,6 +14,7 @@ import { meanSd, normalisedHundredths, type Stats } from './rules.js';
 
 const LATEST = `latest as (select distinct on (shift) shift, version, kind from keys order by shift, version desc)`;
 const LOCK = 7300;
+const MARKS_BATCH = 1000;
 
 export type NormaliseResult = { status: 'computed'; version: number } | { status: 'waiting'; reason: string } | { status: 'unchanged' | 'busy' };
 
@@ -119,8 +120,28 @@ async function run(conn: pg.PoolClient, fetchMeritData: Parameters<typeof maybeN
     );
     const { merit } = await one(meritHashSql, [version]);
     await conn.query('update normalisations set merit_hash = $1 where version = $2', [merit, version]);
-    const ev = makeEvent('normalisation.computed', 1, String(version), 1, { normVersion: version, keyVersions, sheets: all.n, meritHash: merit, overall, shiftStats });
+    const batches = Math.ceil(all.n / MARKS_BATCH);
+    const ev = makeEvent('normalisation.computed', 1, String(version), 1, { normVersion: version, keyVersions, sheets: all.n, meritHash: merit, overall, shiftStats, markBatches: batches });
     await conn.query('insert into outbox (event_id, type, envelope) values ($1, $2, $3)', [ev.eventId, ev.type, JSON.stringify(ev)]);
+    // Every candidate's mark, rank and its trace, for the results read model:
+    // batch events of 1,000 built inside Postgres in this same transaction (like seats.allocated).
+    await conn.query(
+      `insert into outbox (event_id, type, envelope)
+       select b.id, 'marks.computed', jsonb_build_object('eventId', b.id, 'type', 'marks.computed', 'version', 1,
+         'aggregateId', $1::text, 'aggregateVersion', 1, 'traceId', $2::text, 'causationId', $3::text,
+         'occurredAt', $4::text, 'producer', $5::text,
+         'payload', jsonb_build_object('normVersion', $6::int, 'batch', b.n, 'batches', $7::int, 'marks', b.marks))
+       from (select gen_random_uuid() as id, g.n, g.marks from (
+         select (rn - 1) / ${MARKS_BATCH} as n, jsonb_agg(jsonb_build_object(
+           'candidateId', candidate_id, 'applicationNo', application_no, 'sheetId', sheet_id, 'shift', shift,
+           'keyVersion', key_version, 'imageSha256', sha256, 'rawQ', raw_q, 'correct', correct, 'wrong', wrong,
+           'blank', blank, 'dropped', dropped, 'normalisedC', normalised_c, 'rank', rank, 'answers', answers, 'outcomes', outcomes) order by rn) as marks
+         from (select m.*, sc.correct, sc.blank, sc.dropped, sc.outcomes, sc.sha256, s.answers,
+                 row_number() over (order by m.candidate_id) as rn
+               from marks m join scores sc on sc.sheet_id = m.sheet_id and sc.key_version = m.key_version
+               join sheets s on s.sheet_id = m.sheet_id where m.norm_version = $6) x group by 1) g) b`,
+      [String(version), ev.traceId, ev.causationId, ev.occurredAt, ev.producer, version, batches],
+    );
     await conn.query('commit');
     log.info('normalisation computed', { version, sheets: all.n, keyVersions });
     return { status: 'computed', version };

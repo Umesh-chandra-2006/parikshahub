@@ -49,12 +49,16 @@ export async function resetWorld(reviewer: string): Promise<void> {
       });
     }
   };
+  // Anything a scenario held down comes back first, so every service can be reset.
+  const { cleared } = await ok('DELETE', `${urls.applications()}/admin/faults/down`, { token: reviewer });
+  if (cleared.length) await waitUp(reviewer, cleared, true);
   await purge();
   // A reset also empties the service's bucket; on a slow disk that can take minutes.
   for (const s of await running(SERVICES)) await ok('POST', `${urls[s]()}/admin/reset`, { token: reviewer, timeoutMs: 600_000 });
   await ok('POST', `${urls.gateway()}/control/reset`, { headers: control() });
   if ((await running(['hub'])).length) await ok('POST', `${urls.hub()}/control/reset`, { headers: control() });
   await ok('POST', `${urls.applications()}/admin/clock/reset`, { token: reviewer });
+  await ok('DELETE', `${urls.applications()}/admin/alerts`, { token: reviewer });
   await sleep(500);
   await purge(); // anything a relay published during the reset
 }
@@ -109,4 +113,32 @@ export async function healthy(which: readonly Component[] = Object.keys(urls) as
 export async function running<T extends Component>(which: readonly T[]): Promise<T[]> {
   const down = new Set(await healthy(which));
   return which.filter((w) => !down.has(w));
+}
+
+/** Waits until each component's heartbeat is present (up = true) or gone (up = false). */
+export async function waitUp(reviewer: string, components: string[], up: boolean, timeoutMs = 180_000): Promise<void> {
+  await waitFor(
+    `${components.join(', ')} to be ${up ? 'up' : 'down'}`,
+    async () => {
+      const live = new Set((await ok('GET', `${urls.applications()}/admin/faults/up`, { token: reviewer })).up as string[]);
+      return components.every((c) => live.has(c) === up);
+    },
+    timeoutMs,
+    500,
+  );
+}
+
+/** Really stops components: they kill themselves and wait at start-up until released. */
+export async function holdDown(reviewer: string, components: string[]): Promise<void> {
+  await ok('POST', `${urls.applications()}/admin/faults/down`, { token: reviewer, body: { components } });
+  await waitUp(reviewer, components, false);
+}
+
+export async function release(reviewer: string, components: string[]): Promise<void> {
+  await ok('DELETE', `${urls.applications()}/admin/faults/down`, { token: reviewer });
+  await waitUp(reviewer, components, true);
+}
+
+export async function alerts(reviewer: string): Promise<{ kind: string; [k: string]: unknown }[]> {
+  return ok('GET', `${urls.applications()}/admin/alerts`, { token: reviewer });
 }

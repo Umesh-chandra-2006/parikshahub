@@ -20,6 +20,23 @@ export function resetAllowed(): boolean {
 export function addAdminRoutes(app: express.Express, db: Db, keepTables: string[] = [], stores: Store[] = []): void {
   app.get('/admin/health', requireRole('reviewer'), h(async (_req, res) => res.json({ outboxBacklog: await outboxBacklog(db) })));
 
+  // This service's own event history, from its outbox (kept after publishing).
+  // A read model rebuilds itself from it through this public API, never from the database.
+  app.get(
+    '/admin/events',
+    requireRole('reviewer', 'service'),
+    h(async (req, res) => {
+      const q = z
+        .object({ types: z.string().regex(/^[a-z_.]+(,[a-z_.]+)*$/), after: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(2000).default(500) })
+        .parse(req.query);
+      const types = q.types.split(',');
+      const rows = (
+        await db.execute(sql`select id, envelope from outbox where id > ${q.after} and type = any(${`{${types.join(',')}}`}::text[]) order by id limit ${q.limit}`)
+      ).rows as { id: number; envelope: unknown }[];
+      res.json({ events: rows.map((r) => r.envelope), last: rows.length ? Number(rows[rows.length - 1].id) : q.after });
+    }),
+  );
+
   // Empties this service's own tables and restarts its sequences, so a seeded
   // scenario produces identical data every time.
   app.post(

@@ -18,6 +18,7 @@ const SERVICES: Record<string, string> = {
   'admit-cards': 'ADMIT_CARDS_URL',
   scanning: 'SCANNING_URL',
   scoring: 'SCORING_URL',
+  results: 'RESULTS_URL',
 };
 
 export async function main(): Promise<void> {
