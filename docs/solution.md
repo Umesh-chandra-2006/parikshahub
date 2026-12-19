@@ -142,15 +142,25 @@ Every number here comes from a run of the scenario runner. Nothing is copied fro
 
 | Scenario | Status | Scale | Seed | Where measured |
 |---|---|---|---|---|
-| 1 | **PASS** | 20 applicants paying at once | 42 | CI run 50453040030, commit 5788f53 |
-| 2 | **PASS** | 900,000 applicants, 450 centres, 30 districts (publish run 20 s, verify run 19 s, identical hashes) | 42 | CI run 50453040030, commit 5788f53 |
-| 3 to 18 | not built yet | | | |
+| 1 | **PASS** | 20 applicants paying at once (9 s) | 42 | CI run 50457850889, commit 282b37a |
+| 2 | **PASS** | 900,000 applicants, 450 centres, 30 districts. Publish run 37 s including 900 seat batch events, verify run 32 s, identical hashes | 42 | CI run 50457850889, commit 282b37a |
+| 4 | **PASS** | 20,000 admit cards, 2 card-workers, one SIGKILLed halfway. 20,000 cards in 163 s (123 a second, including the kill and restart); 0 gaps, 0 duplicates; replaced QR invalid at once | 42 | CI runs 50457850889 (282b37a) and 50458872495 (e093085) |
+| 7 | **PASS** | 2,000 sheets, 3 hubs. Upload cut after 136 of 273 sheets, resumed with only the 137 missing; a batch repeated, and the same sheets under a new batch ID (272 duplicates); 1 conflict; bubbles read from 2,000 images all match what the hub drew | 42 | CI runs 50457850889 and 50458872495 |
+| 10 | **PASS** | 3,000 candidates, 3 shifts. Raw marks, normalised marks and ranks equal an independent oracle on provisional and final keys (0 of 3,000 differ); the revised key changed exactly the 794 sheets the oracle predicts | 42 | CI runs 50457850889 and 50458872495 |
+| 3, 5, 6, 8, 9, 11 to 18 | not built yet | | | |
+
+Not yet measured: scenario 4 at the full 9 lakh cards (a `workflow_dispatch` input), and peak memory during a run.
 
 ## 7. Known bugs and limitations
 
 - The gateway simulator keeps its state in memory. Restarting it mid-scenario loses its record of charges.
 - Seats for applicants whose fee settles after the published run are not yet handled. They show as `eligibleSinceRun` in the invariant output. An incremental allocation is planned with the centre-cancellation work (M7).
-- Tokens are HMAC-signed with one shared key that every service verifies. A service that leaked the key could mint tokens. Asymmetric signing would fix this; it was deferred to keep the code small.
+- Tokens are HMAC-signed with one shared key that every service verifies, including the short-lived service tokens. A service that leaked the key could mint tokens. Asymmetric signing would fix this; it was deferred to keep the code small.
+- Every service uses the same MinIO login. Buckets are separate per service, and each service opens only its own, but the store does not enforce it. Per-service MinIO users are the fix.
+- Scoring knows only the sheets scanning has announced. It cannot yet tell that a hub never uploaded a sheet for a present candidate; that needs attendance (scenario 15).
+- `candidate.photo.changed` has no consumer yet, so a photo change does not reissue the card (scenario 5, M7).
+- The hub simulator keeps its state in memory, like the gateway simulator.
+- The test-first rule: the Phase 2 scenario tests were committed and failed in CI before the services were pushed, but they failed because the services did not exist, not on a functional assertion.
 
 ## 8. Use of AI
 

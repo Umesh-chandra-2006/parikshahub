@@ -17,15 +17,18 @@
 |---|---|---|---|---|---|---|
 | Unit + property tests | PASS (15/15) | n/a | fast-check random | 282b37a | CI run 50457850889 | 3 s |
 | Scenario 1 | PASS | 20 applicants paying at once | 42 | 282b37a | CI run 50457850889 | 9 s |
-| Scenario 2 | PASS | 900,000 applicants, 450 centres, 30 districts | 42 | 0c9c23c | CI run 50454773119 | 1,654 s total |
+| Scenario 2 | PASS | 900,000 applicants, 450 centres, 30 districts | 42 | 282b37a | CI run 50457850889 | 925 s total |
+| Scenario 2 (start of session) | PASS | 900,000 | 42 | 0c9c23c | CI run 50454773119 | 1,654 s total |
+| Demo data + web check | PASS | 3,000 candidates | 42 | e093085 | CI run 50458872495 | step passed; annotation was empty (fixed in 71587fc) |
 | Scenario 4 | PASS | 20,000 admit cards, 2 card-workers, one SIGKILLed halfway | 42 | 282b37a | CI run 50457850889 | 169 s total |
+| Scenario 4 (repeat) | PASS | 20,000; 20,000 cards generated in 163 s, 123 a second with the kill | 42 | e093085 | CI run 50458872495 | 236 s total |
 | Scenario 7 | PASS | 2,000 sheets, 9 batches, 3 hubs | 42 | 282b37a | CI run 50457850889 | 40 s |
 | Scenario 10 | PASS | 3,000 candidates, 3 shifts | 42 | 282b37a | CI run 50457850889 | 56 s |
 | Test-first run | scenarios 4, 7, 10 FAIL as expected | | 42 | c43668d | CI run 50457635036 | the services did not exist yet; the runner timed out waiting for them |
 
-Scenario 2 measured figures (CI runner, `ubuntu-latest`, 0c9c23c): seeding 9 lakh applicants through the public bulk APIs took 1,582 s this time (804 s in the previous session's run, on a different runner); the publish run 29 s and the verify run 29 s, with identical hashes.
+Scenario 2 measured figures (CI runner, `ubuntu-latest`). At 282b37a, with the new seat events: seeding 844 s, publish run 37 s (including writing 900 `seats.allocated` events), verify run 32 s, identical hashes. At 0c9c23c: seeding 1,582 s, publish 29 s, verify 29 s. Seeding time varies between runners.
 
-Memory after the quick scenarios (282b37a, `docker stats`): about 990 MiB across 19 containers (RabbitMQ 169, Postgres 148, MinIO 86, Redis 4, each Node process 20 to 53 MiB).
+Memory (`docker stats`, 282b37a, 19 containers): about 990 MiB after the quick scenarios (RabbitMQ 169, Postgres 148, MinIO 86, Redis 4, each Node process 20 to 53 MiB); about 1,010 MiB after the 9-lakh scenario (Postgres 241, RabbitMQ 179, MinIO 52, each Node process 21 to 42 MiB).
 
 ## Decisions (owner's answers, 19 Dec)
 
@@ -48,7 +51,7 @@ Build decisions are recorded in `docs/solution.md` section 2 (items 11 and 13 to
 
 - **Test-first, Phase 2:** the scenario tests were committed and run before the services (c43668d, run 50457635036), and failed. The failure was "the service is not running", because the services were written in the same session before that run: a weaker "right reason" than a failing assertion. For M1 and M2 it was not followed at all.
 - **Scenario 4 ran at 20,000 cards, not 9 lakh.** The 9-lakh card run has not been measured.
-- **Seat events at 9 lakh:** scenario 2 now also writes 900 `seats.allocated` events and admit cards ingests them; the first full-scale run of this is CI run 50457850889's scenario-2 job (result pending at this checkpoint).
+- **Seat events at 9 lakh:** scenario 2 at 282b37a published with the 900 seat events (publish 37 s, no dead letters). From 0935995 it also checks that admit cards holds all 9 lakh seats.
 - The nearest-district fallback path is not exercised at 9 lakh (0 fallbacks).
 - Applicants whose fee settles after the published run have no seat yet (`eligibleSinceRun`). To be handled with centre moves in M7.
 - The gateway and hub simulators keep their state in memory; a restart loses it.

@@ -58,7 +58,7 @@ Every container has a memory limit. The limits are caps, not use: they add up to
 
 Measured with `docker stats` in CI:
 - After the quick scenarios (1, 4, 7, 10), at commit 282b37a: about **990 MiB in use** across 19 containers. RabbitMQ 169 MiB, Postgres 148 MiB, MinIO 86 MiB, Redis 4 MiB, and each Node process 20 to 53 MiB.
-- After the 9-lakh allocation, at commit 0c9c23c (before M3 to M5 existed): about 580 MiB across 12 containers.
+- After the 9-lakh allocation, at commit 282b37a: about **1,010 MiB in use**. Postgres 241 MiB, RabbitMQ 179 MiB, MinIO 52 MiB, and each Node process 21 to 42 MiB.
 
 Peak use during a run has not been measured yet.
 
