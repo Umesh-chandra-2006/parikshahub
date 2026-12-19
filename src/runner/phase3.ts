@@ -236,7 +236,10 @@ export const s11: Scenario = {
     checks.push(check('clean run (same seed, no crash) has the same merit list hash', a.n2.meritHash === b.n2.meritHash, `${a.n2.meritHash.slice(0, 16)} vs ${b.n2.meritHash.slice(0, 16)}`));
     checks.push(check('clean run has identical raw scores, per-question outcomes and image hashes for every sheet', a.scoresDigest === b.scoresDigest && a.scores === b.scores, `${a.scores} vs ${b.scores} scores`));
     checks.push(check('clean run has identical normalised marks and ranks for every candidate', a.marksDigest === b.marksDigest, `${a.marks} vs ${b.marks} marks`));
-    checks.push(check('both runs took the same path: the same normalisation versions', a.n1.version === b.n1.version && a.n2.version === b.n2.version, `v${a.n1.version}->v${a.n2.version} and v${b.n1.version}->v${b.n2.version}`));
+    // Version numbers can differ: an early normalisation may run over the sheets known at that moment while
+    // uploads are still arriving. What must match is each normalisation's content.
+    const same = (x: any, y: any) => x.meritHash === y.meritHash && x.sheets === y.sheets && JSON.stringify(x.keyVersions) === JSON.stringify(y.keyVersions);
+    checks.push(check('both runs reached the same normalisations: provisional and final have the same sheets, key versions and merit hash', same(a.n1, b.n1) && same(a.n2, b.n2), `versions v${a.n1.version}->v${a.n2.version} and v${b.n1.version}->v${b.n2.version}; sheets ${a.n2.sheets} and ${b.n2.sheets}`));
     return checks;
   },
 };

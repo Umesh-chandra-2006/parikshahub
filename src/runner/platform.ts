@@ -71,7 +71,8 @@ export type Seeded = { applicants: number; waived: number; challan: number };
  * non-waived fees by offline challan, then waits until allocation has them all.
  */
 export async function seedWorld(reviewer: string, seed: number, n: number, log: (s: string) => void, extraEligible = 0): Promise<Seeded> {
-  const world = makeCentres(seed, n);
+  // Centres are sized for everyone who will be allocated, including candidates who applied through the public API.
+  const world = makeCentres(seed, n + extraEligible);
   await ok('POST', `${urls.allocation()}/admin/centres`, { token: reviewer, body: world });
   const BATCH = 2000;
   let waived = 0;

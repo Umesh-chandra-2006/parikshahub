@@ -93,15 +93,27 @@ export async function main(): Promise<void> {
           if (!f?.paymentId) throw new Error(`objection fee ${r.groupId} has no payment yet`);
           pay.set(r.groupId, f.paymentId);
         }
+      }
+      // Every refund in the message is attempted (10 at a time); one that fails does not hold up the
+      // others. If any failed, the message is retried with back-off and only those still requested
+      // are sent again, under the same gateway reference.
+      const failed: string[] = [];
+      const one = async (r: (typeof todo)[number]) => {
         await db.update(refunds).set({ attempts: sql`${refunds.attempts} + 1` }).where(eq(refunds.objectionId, r.objectionId));
-        const g = await refund({ refundId: `RF-${r.objectionId}`, paymentId: pay.get(r.groupId)!, amountPaise: r.amountPaise, reason: `objection:${r.objectionId}` }); // throws: retried with back-off
+        const g = await refund({ refundId: `RF-${r.objectionId}`, paymentId: pay.get(r.groupId)!, amountPaise: r.amountPaise, reason: `objection:${r.objectionId}` });
         await db.transaction(async (tx) => {
           const [u] = await tx.update(refunds).set({ status: 'done', gatewayRefundId: g.refundId, doneAt: clock.now() }).where(and(eq(refunds.objectionId, r.objectionId), eq(refunds.status, 'requested'))).returning();
           if (!u) return;
           await tx.insert(ledger).values({ applicantId: r.applicantId, kind: 'objection_refund', ref: r.objectionId, amountPaise: -r.amountPaise, externalRef: g.refundId, createdAt: clock.now() }).onConflictDoNothing();
           await emit(tx, makeEvent('objection.refunded', 1, r.objectionId, 1, { objectionId: r.objectionId, applicantId: r.applicantId, amountPaise: r.amountPaise }));
         });
+      };
+      for (let i = 0; i < todo.length; i += 10) {
+        const part = todo.slice(i, i + 10);
+        const out = await Promise.allSettled(part.map(one));
+        out.forEach((o, k) => { if (o.status === 'rejected') failed.push(`${part[k].objectionId}: ${String(o.reason).slice(0, 120)}`); });
       }
+      if (failed.length) throw new Error(`${failed.length} of ${todo.length} refunds not confirmed yet (first: ${failed[0]})`);
     },
   });
 
