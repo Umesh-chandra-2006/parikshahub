@@ -30,7 +30,7 @@ The demo site runs on this machine through `scripts/deploy-local.sh` with 1,500 
 - **Documents:** measured numbers only, with the scale used.
 - **The repo:** main must always run. The repo is public: no secrets, no personal data, never commit the PDF.
 
-**4. End of session.** Stop when Phase 4 is complete, at the 12:30 pm IST freeze, or earlier on a usage-limit warning or a nearly full context. Leave the code runnable, do a final CHECKPOINT, then send me:
+**4. End of session.** Stop when the Phase 5 checks are done, by the 4:00 pm IST submission at the latest, or earlier on a usage-limit warning or a nearly full context. Leave the code runnable, do a final CHECKPOINT, then send me:
 1. Done this session.
 2. Tests run: a table of scenario, PASS/FAIL, scale and seed.
 3. What is actually complete (proven by a passing test) versus only written.
