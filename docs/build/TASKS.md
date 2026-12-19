@@ -37,11 +37,17 @@ Status: `todo`, `doing`, `done`, `blocked`. "done" means proven by a passing tes
 - done: tag v2-strong on 6ebc00f
 - done: k6 load test of result lookups in CI; docs/operations.md with measured numbers
 - done: deploy-local.sh on the owner's machine, URL in README (demo holds 1,500 candidates there)
-- todo: find why scenario 9 checked early in 3 CI runs (see PROGRESS Known bugs)
+- written: why scenario 9 checked early: `waitSettled` fixed (85b6151, 3921c62); proof waits on the quick CI job
 - todo: scenario 13 at 9 lakh (workflow_dispatch input scale13)
 
 ## Phase 4 (tag `v3-outstanding`)
-- todo: M8: scenarios 18, 15, 17, 14, then 8, 6; audit service and trace lookup
+- done: audit service (append-only copy of every event, trace lookup, history, replay): proven by scenario 18
+- done: scenario 18 PASS (3,000, 28b707b and 7c715fd)
+- done: scenario 15 PASS (3,000, 7c715fd; test first at 51f2623)
+- done: scenario 17 PASS (2,000, 7c715fd)
+- doing: scenario 14: written (b18a401), CI pending
+- todo: scenario 8 (3,000 unreadable sheets), scenario 6 (status checks mid-run)
+- todo: README, openapi.yaml, events.md for M8
 
 ## Phase 5
 - todo: load test (k6), operations document, final documents, fresh-clone check

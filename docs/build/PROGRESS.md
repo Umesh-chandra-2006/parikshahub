@@ -2,6 +2,12 @@
 
 ## What works (proven by a passing test)
 
+- **Phase 4 (M8), 19 Dec evening.** In CI run 50519521131 (7c715fd), job `scenarios-m8`:
+  - **Scenario 18 (merit list deleted): PASS at 3,000, seed 42, 91 s.** The deleted list was rebuilt from the audit service's copy of the events (every sheet scored again from its recorded answers and keys; 0 disagreements), its hash equals the published one, it equals the runner's oracle (0 of 3,000 differ), and no new revision was published. The results read model rebuilt from the audit history was identical (776 ms). A replay of 43 events into the projector's queue changed nothing. One trace ID followed a photo change across admit-cards, applications and card-worker. The audit store refused an UPDATE and a DELETE (6,138 events). First passed in run 50518348815 (28b707b).
+  - **Scenario 15 (attendance late and out of order): PASS at 3,000, seed 42, 61 s.** The offline centre's 412 sheets were held, not scored, until its attendance arrived; publication answered 409 meanwhile. Records applied by sequence, not arrival: exactly the 20 absent candidates' sheets flagged (10 absent, 10 corrected to absent; 10 corrected to present were scored), none scored, 20 alerts, sheets kept in scanning; merit equals the oracle over the 2,970 present. Test first: run 50518720615 (51f2623) failed for the right reason (412 of 412 scored before attendance; publication accepted).
+  - **Scenario 17 (event shape change): PASS at 2,000, seed 42, 60 s.** Two scan-workers published `sheet.read` v1 (563) and v2 (555) side by side. A scoring-worker pinned to v1 read every v1 sheet and left all 555 v2 sheets waiting, none misread, none dead-lettered; after the upgrade all were scored, and scores and merit equal the oracle whichever shape each sheet came in. Test and code written together (not test first).
+- **Scenario 14 (wrong normalisation, department down a day):** written and pushed in b18a401; CI result pending at the time of this checkpoint.
+
 - **Tag `v2-strong` on 6ebc00f: every scenario built so far passed in one CI run (50502349210), all four jobs green.** Scenarios 1, 2 (9 lakh), 3 (30,000; 921 moved), 4 (20,000 cards, real kill), 5 (10,000), 7, 9 (12,000 objections; 3,537 refunds once each from 7,074 refund calls), 10, 11, 12, 13 (20,000), 16 and 19 (random sequences: 4 runs, invariants 2 to 4 after every step), demo data, the k6 load test (300 lookups a second for 60 s: p95 2.72 ms, 0 errors of 18,002) and the deploy check.
 
 - **Clean clone to running platform with one command**, in GitHub Actions: Postgres (one database and role per service), Redis, RabbitMQ, MinIO, 6 services, 6 kinds of worker (card-worker with 2 replicas), 2 simulators and the web front end, 19 containers. `docker compose up -d --wait` took 28 s after the image build (282b37a).
@@ -57,6 +63,10 @@
 | Local test-first: scenario 5 | FAIL as expected: no reissued card | 300 | 42 | image before 8086037 | owner's machine | 642 s |
 | Local test-first: scenario 3 | FAIL as expected: `POST /admin/centres/1/cancel` 404 (not built) | 300 | 42 | image before 8086037 | owner's machine | 53 s |
 | Test-first run | scenarios 4, 7, 10 FAIL as expected | | 42 | c43668d | CI run 50457635036 | the services did not exist yet; the runner timed out waiting for them |
+| Scenario 18 | PASS | 3,000 | 42 | 28b707b | CI run 50518348815 | 123 s |
+| Scenario 15 (test first) | **FAIL** as expected: 412 of 412 offline sheets scored before attendance; publication 201 | 3,000 | 42 | 51f2623 | CI run 50518720615 | 83 s |
+| Scenarios 18, 15, 17 | PASS | 3,000; 3,000; 2,000 | 42 | 7c715fd | CI run 50519521131 | 91 s, 61 s, 60 s |
+| Unit + property tests | PASS (17/17; new: sheet.read v1 and v2 give the same sheet, a newer version is refused) | | fast-check | 7c715fd | owner's machine and CI | 6 s |
 
 Scenario 2 measured figures (CI runner, `ubuntu-latest`). At 282b37a, with the new seat events: seeding 844 s, publish run 37 s (including writing 900 `seats.allocated` events), verify run 32 s, identical hashes. At 0c9c23c: seeding 1,582 s, publish 29 s, verify 29 s. Seeding time varies between runners.
 
@@ -89,11 +99,12 @@ Build decisions are recorded in `docs/solution.md` section 2 (items 11 and 13 to
 - The gateway and hub simulators keep their state in memory; a restart loses it.
 - Tokens use one shared HMAC key across services (including service-to-service tokens). Asymmetric signing was deferred.
 - All services use the same MinIO login; buckets are separate per service, but MinIO does not enforce that one service cannot read another's bucket.
-- Scoring knows only sheets scanning has announced. A sheet a hub never uploaded is not visible to scoring; a completeness check against attendance comes with scenario 15.
+- Scoring knows only sheets scanning has announced. Since scenario 15 a sheet waits for its candidate's attendance, but a present candidate whose sheet a hub never uploaded is still not noticed (attendance says present, no sheet arrives): not checked.
 - **Flaky until proven otherwise:** `ECONNRESET` / `fetch failed` between Node clients and servers (keep-alive race) failed the demo-data step twice in CI (runs 50460235042, 50470006059). Fixed by raising the servers' keep-alive timeout to 65 s; not yet proven by repeated runs.
 - A `deadlock detected` was seen once in scan-worker (CI run 50470006059); the message was retried and processed. Not yet investigated.
 - Bulk seeding at 9 lakh takes 13 to 26 minutes in CI, because the challan import settles one applicant at a time.
 
+- **Scenario 9 settle problem, 19 Dec evening:** the likely causes were found and fixed in 85b6151 and 3921c62: `waitSettled` read RabbitMQ management statistics, which are sampled and lag (zeros while messages were ready), and it silently skipped a service whose `/health` took more than 3 s, hiding its outbox; normalisation runs on timers outside any message. `waitSettled` now reads ready counts over AMQP (`checkQueue`), counts messages held by consumers (each consumer marks itself busy in Redis), counts a silent service as busy, and needs 7 calm readings in a row. Scenario 9 now prints a PASS/FAIL line "looked settled only once every upheld objection was refunded" with how often the old reading would have said idle. Its CI result (quick job) was not yet read at this checkpoint.
 - **Scenario 9 at 12,000 checked too early in 3 CI runs** (only 20 refund calls made when the platform looked settled). It passed before and after. The cause is not found: `waitSettled` should have seen the unacknowledged refund messages. 2ee2b34 made "settled" stricter (2.8 s quiet, broker statistics every second) and 6ebc00f makes scenario 9 wait for its own end state and log the gap; the log line is not in the CI annotations, so whether the gap still happens is unknown. If `waitSettled` can return early, other scenarios' invariant checks could also run early. Since then, six CI runs in a row passed all four jobs (a68c41a, 7c52663, 6ebc00f twice, eba956f, c3ba12f: runs 50501032991 to 50508066734); a68c41a passed scenario 9 without the extra wait, so the stricter settle check (2ee2b34) may have been the fix, but that is not proven.
 - The scanning reset can hit a Postgres deadlock while the scan-worker is still busy (seen once, on the owner's machine); repeating the reset works.
 - Scenario 13 is proven at 20,000 recipients, not 9 lakh.

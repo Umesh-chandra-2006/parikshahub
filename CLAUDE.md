@@ -43,18 +43,20 @@ npx tsc --noEmit && npx vitest run                # local checks without Docker
 Code map: `src/lib` shared plumbing (outbox, bus, clock, auth, http, storage, omr sheet format, marking rules,
 crash and down switches in `crash.ts`/`ops.ts`), `src/services/<svc>` one folder per service (schema.ts,
 main.ts; services: applications, payments, allocation, admit-cards, scanning, scoring, results,
-notifications), `src/workers` workers (each belongs to one service and uses only its DB and bucket),
+notifications, audit), `src/workers` workers (each belongs to one service and uses only its DB and bucket),
 `src/simulators` fakes of external systems (gateway, hub, SMS/WhatsApp/department in `vendors.ts`),
 `src/runner` scenario runner (`scenarios.ts` 1-2, `phase2.ts` 4/7/10 and seed-demo, `phase3.ts`
-11/12/13/16, `m7.ts` 9/3/5, `sequences.ts` random sequences as scenario 19, `oracle.ts` independent
-marking rules) and invariant checks, `src/web/server.ts` + `web/` the React front end,
+11/12/13/16, `m7.ts` 9/3/5, `m8.ts` 18/15/17/14, `sequences.ts` random sequences as scenario 19, `oracle.ts`
+independent marking rules) and invariant checks, `src/lib/event-versions.ts` the one reader of each event
+version, `src/web/server.ts` + `web/` the React front end,
 `drizzle/<svc>` generated migrations, `tests/unit` vitest.
 
 Local Docker on the owner's machine works but is 10 to 100 times slower than CI (3.5 GB VM, slow disk):
 run small scales there, as detached named containers, and full scales in CI. GitHub Actions
 is the grader of record: `.github/workflows/ci.yml` runs two parallel jobs from a clean clone (quick
 scenarios 1, 4, 7, 10 plus demo data and a web check; and scenario 2 at 9 lakh) and publishes each
-step's PASS/FAIL summary as a public annotation (the quick job also runs 11, 12, 16, 13, 9, 3, 5 and 19), readable without logging in through
+step's PASS/FAIL summary as a public annotation (the quick job also runs 11, 12, 16, 13, 9, 3, 5 and 19; a third
+job `scenarios-m8` runs 18, 15, 17 and 14), readable without logging in through
 `https://api.github.com/repos/Umesh-chandra-2006/parikshahub/check-runs/<job id>/annotations`
 (job IDs from `.../actions/runs/<run id>/jobs`). Annotations appear when the job finishes.
 
