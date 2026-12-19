@@ -16,6 +16,7 @@ import { serviceToken } from '../lib/auth.js';
 import { countJobAndMaybeCrash } from '../lib/crash.js';
 import { currentTrace } from '../lib/trace.js';
 import { log } from '../lib/log.js';
+import { busy } from '../lib/ops.js';
 import type { Tx } from '../lib/db.js';
 import { keys, scores, sheets } from '../services/scoring/schema.js';
 import { scoreSheet } from '../services/scoring/rules.js';
@@ -53,14 +54,24 @@ export async function main(): Promise<void> {
   }
 
   // Normalisation is checked shortly after activity stops, and every 10 s as a safety net.
+  // It runs outside any queue message, so it counts itself as busy while it is due or running:
+  // the runner's "settled" check must not read a quiet platform in the middle of it.
   let timer: NodeJS.Timeout | undefined;
-  const check = () =>
-    maybeNormalise(pool, fetchMeritData)
+  const check = async () => {
+    await busy(1).catch(() => {});
+    await maybeNormalise(pool, fetchMeritData)
       .then((r) => r.status === 'computed' && log.info('normalisation version computed', r))
-      .catch((e) => log.error('normalisation failed, will retry', { err: String(e) }));
+      .catch((e) => log.error('normalisation failed, will retry', { err: String(e) }))
+      .finally(() => busy(-1).catch(() => {}));
+  };
+  // One busy mark per pending timer: taken when a timer is set with none pending, given back after its check.
   const soon = () => {
-    clearTimeout(timer);
-    timer = setTimeout(check, 1500);
+    if (timer) clearTimeout(timer);
+    else void busy(1).catch(() => {});
+    timer = setTimeout(() => {
+      timer = undefined;
+      void check().finally(() => busy(-1).catch(() => {}));
+    }, 1500);
   };
   setInterval(check, 10_000).unref();
 
