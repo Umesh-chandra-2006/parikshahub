@@ -125,12 +125,17 @@ export const s12: Scenario = {
     const at = await lookup();
     const ms = Date.now() - t0;
     let wrong = 0;
+    const differs: string[] = [];
     for (const { p, r } of at) {
       const res = r.publications[0]?.result;
       const e = expected.get(p.candidateId);
-      if (!res || !e || res.normalisedMarks * 100 !== e.normalisedC || res.rank !== e.rank || res.rawMarks * 4 !== e.rawQ) wrong++;
+      // Marks are shown in rupee-style decimals (normalisedC / 100, rawQ / 4); compare in the stored integers.
+      if (!res || !e || Math.round(res.normalisedMarks * 100) !== e.normalisedC || res.rank !== e.rank || Math.round(res.rawMarks * 4) !== e.rawQ) {
+        wrong++;
+        differs.push(JSON.stringify({ shown: res ? { n: res.normalisedMarks, rank: res.rank, raw: res.rawMarks } : null, scoring: e ? { n: e.normalisedC, rank: e.rank, rawQ: e.rawQ } : null }));
+      }
     }
-    checks.push(check('at the minute, with scoring stopped: all 20 see their own result, equal to scoring\'s marks', wrong === 0 && at.length === 20, `${wrong} wrong; 20 lookups at once in ${ms} ms`));
+    checks.push(check('at the minute, with scoring stopped: all 20 see their own result, equal to scoring\'s marks', wrong === 0 && at.length === 20, `${wrong} wrong; 20 lookups at once in ${ms} ms ${differs.slice(0, 3).join(' ')}`));
     const sum1 = await ok('GET', `${urls.results()}/admin/results/summary`, { token: reviewer });
     checks.push(check('at the minute: the read model shows a result to every candidate with a sheet', sum1.publications[0].visibleToCandidates === w.seats.length, `${sum1.publications[0].visibleToCandidates} of ${w.seats.length}`));
     const traced = at.every(({ r }) => r.publications[0]?.result?.trace?.imageSha256 && r.publications[0].result.trace.normalisationVersion === norm.version);
