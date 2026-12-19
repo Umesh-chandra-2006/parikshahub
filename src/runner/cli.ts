@@ -60,7 +60,8 @@ export async function main(args: string[]): Promise<void> {
     const n = Number(flag(args, 'scale') ?? 9000);
     await waitHealthy(['applications', 'payments', 'allocation', 'admitCards', 'scanning', 'scoring', 'hub']);
     await seedDemo(reviewer, n, log, env('DEMO_PASSWORD'));
-    return;
+    process.exit(0); // the settle check keeps a broker connection open
+
   }
   log(`usage:
   runner scenario <n|all> [--seed 42] [--scale N]   built scenarios: ${SCENARIOS.map((s) => s.id).join(', ')}

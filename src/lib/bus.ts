@@ -5,6 +5,7 @@ import { EnvelopeSchema, type Envelope } from './envelope.js';
 import { log } from './log.js';
 import { withTrace } from './trace.js';
 import { raiseAlert } from './alerts.js';
+import { busy } from './ops.js';
 
 export const EXCHANGE = 'events';
 const RETRY_TIERS_MS = [1_000, 5_000, 30_000];
@@ -71,6 +72,15 @@ export async function consume(bus: Bus, opts: ConsumeOptions): Promise<void> {
 
   await ch.consume(opts.queue, async (msg: ConsumeMessage | null) => {
     if (!msg) return;
+    await busy(1).catch(() => {});
+    try {
+      await handle(msg);
+    } finally {
+      await busy(-1).catch(() => {});
+    }
+  });
+
+  async function handle(msg: ConsumeMessage): Promise<void> {
     const attempts = Number(msg.properties.headers?.['x-attempts'] ?? 1);
     let env: Envelope;
     try {
@@ -104,7 +114,7 @@ export async function consume(bus: Bus, opts: ConsumeOptions): Promise<void> {
       }
       ch.ack(msg);
     }
-  });
+  }
 }
 
 /** Queue depths for the control room and for "wait until settled" in the runner. */

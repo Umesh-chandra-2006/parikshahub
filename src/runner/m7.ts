@@ -1,6 +1,6 @@
 // Phase 3 scenarios for M7: objections (9), a cancelled centre (3), a photo change (5).
 import { call, control, login, ok, urls, waitFor } from './api.js';
-import { deadLetters, seedWorld, waitSettled } from './platform.js';
+import { deadLetters, seedWorld, settleEvidence, waitSettled } from './platform.js';
 import { rng } from './world.js';
 import { allSeats, answersFor, makeBatches, makeKey, photo, publicCandidates, publishAllocation, uploadAll } from './phase2.js';
 import { publishKeys, seatedWorld } from './phase3.js';
@@ -79,6 +79,10 @@ export const s9: Scenario = {
     // looked settled before it got there, the log says how much longer it took (a runner problem to fix).
     const settledAt = Date.now();
     const pre = await ok('GET', `${urls.payments()}/admin/objections/stats`, { token: reviewer });
+    // If "settled" came before the refunds were done, the runner's settle check is wrong, and every
+    // scenario's invariant checks could run early. This line makes that visible as a FAIL.
+    checks.push(check('the platform looked settled only once every upheld objection was refunded', pre.refundsDone === expectedUpheld,
+      `at "settled": ${pre.refundsDone} of ${expectedUpheld} refunds done, ${pre.refundAttempts} refund attempts; settle readings so far ${settleEvidence.readings}, of which ${settleEvidence.staleZeros} had broker statistics and outboxes at 0 while messages were ready (max ${settleEvidence.worstReady}) or held by consumers (max ${settleEvidence.worstHeld})`));
     await waitFor('every upheld objection refunded (or a dead letter)', async () => {
       const x = await ok('GET', `${urls.payments()}/admin/objections/stats`, { token: reviewer });
       return x.refundsDone >= expectedUpheld || (await deadLetters()) > 0 ? x : null;

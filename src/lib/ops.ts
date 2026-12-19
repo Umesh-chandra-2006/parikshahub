@@ -12,6 +12,8 @@ import { log } from './log.js';
 import { hardKill } from './crash.js';
 
 let redis: Redis | undefined;
+let me = '';
+let inFlight = 0;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export async function initOps(url: string, component: string): Promise<void> {
@@ -24,15 +26,29 @@ export async function initOps(url: string, component: string): Promise<void> {
   }
   // Counted at every start, so a scenario can prove a killed worker really restarted.
   await redis.incr(`boots:${component}`);
+  me = `busy:${component}:${process.pid}`;
   const beat = async () => {
     if (await redis!.exists(`down:${component}`)) {
       log.error('down switch set: killing this process with SIGKILL', { component });
       hardKill();
     }
     await redis!.set(`up:${component}`, String(process.pid), 'PX', 3000);
+    if (inFlight > 0) await redis!.set(me, String(inFlight), 'PX', BUSY_TTL_MS);
   };
   await beat();
   setInterval(() => void beat().catch(() => {}), 500).unref();
+}
+
+// Messages this process holds and has not yet acknowledged. The runner's "settled" check reads it:
+// RabbitMQ's management statistics are sampled and can show an empty queue while a consumer still
+// holds a message. Written before a handler starts and after its ack, so there is no gap between
+// "in the queue" and "being handled". The key expires if the process dies holding messages.
+const BUSY_TTL_MS = 5000;
+export async function busy(delta: 1 | -1): Promise<void> {
+  inFlight += delta;
+  if (!redis || !me) return;
+  if (inFlight > 0) await redis.set(me, String(inFlight), 'PX', BUSY_TTL_MS);
+  else await redis.del(me);
 }
 
 export function addOpsRoutes(
@@ -75,6 +91,13 @@ export function addOpsRoutes(
   app.get('/admin/faults/boots/:component', requireRole('reviewer'), h(async (req, res) => {
     const c = Component.parse(req.params.component);
     res.json({ component: c, boots: Number((await r().get(`boots:${c}`)) ?? 0) });
+  }));
+  // Messages held by consumers right now, per process (see busy above).
+  app.get('/admin/faults/busy', requireRole('reviewer'), h(async (_req, res) => {
+    const keys = await r().keys('busy:*');
+    const values = keys.length ? await r().mget(...keys) : [];
+    const held = Object.fromEntries(keys.map((k, i) => [k.slice(5), Number(values[i] ?? 0)]).filter(([, n]) => (n as number) > 0));
+    res.json({ held, total: Object.values(held).reduce((t: number, n) => t + (n as number), 0) });
   }));
   app.get('/admin/faults/up', requireRole('reviewer'), h(async (_req, res) => {
     const keys = await r().keys('up:*');

@@ -1,5 +1,6 @@
 // Platform-wide helpers for the runner: wait until every queue and outbox is
 // empty, reset to a clean world, and load seeded data through the public APIs.
+import amqp, { type ChannelModel } from 'amqplib';
 import { env } from '../lib/config.js';
 import { call, control, ok, sleep, urls, waitFor, SERVICES, type Component } from './api.js';
 import { makeApplicants, makeCentres } from './world.js';
@@ -17,24 +18,83 @@ export async function queues(): Promise<QueueInfo[]> {
   return (await r.json()) as QueueInfo[];
 }
 
-/** Settled = no messages waiting, in flight or in retry, and no unpublished outbox rows. Seen twice in a row. */
+/** Ready messages counted by each queue itself (a passive declare over AMQP): exact at the moment of
+ *  asking, unlike the management statistics, which are sampled every second and aggregated on a
+ *  second timer, so a queue that has just woken up can read 0 for a while. */
+let amqpConn: ChannelModel | undefined;
+async function readyNow(names: string[]): Promise<number> {
+  if (!amqpConn) {
+    const c = await amqp.connect(env('AMQP_URL', 'amqp://parikshahub:dev-only-rabbit@localhost:5672'));
+    c.on('error', () => {});
+    c.on('close', () => (amqpConn = undefined));
+    amqpConn = c;
+  }
+  const ch = await amqpConn.createChannel();
+  ch.on('error', () => {}); // a queue deleted between listing and checking closes the channel
+  let n = 0;
+  try {
+    for (const q of names) n += (await ch.checkQueue(q)).messageCount;
+  } finally {
+    await ch.close().catch(() => {});
+  }
+  return n;
+}
+
+export type SettleReading = { ready: number; sampled: number; held: number; backlog: number; unanswered: string[] };
+
+/** One look at everything that can hold work: ready messages (exact), messages consumers hold
+ *  (each consumer records them in Redis before its handler starts and clears them after the ack),
+ *  the broker's sampled counts, and every service's unpublished outbox rows. */
+export async function settleReading(reviewer: string, services: readonly string[]): Promise<SettleReading> {
+  const qs = (await queues()).filter((q) => !q.name.endsWith('.dlq'));
+  const sampled = qs.reduce((n, q) => n + q.messages + (q.messages_unacknowledged ?? 0), 0);
+  const ready = await readyNow(qs.map((q) => q.name)).catch(() => -1);
+  const held = (await ok('GET', `${urls.applications()}/admin/faults/busy`, { token: reviewer })).total as number;
+  let backlog = 0;
+  const unanswered: string[] = [];
+  for (const s of services) {
+    // A service that was running when the wait began and does not answer now is busy, not idle:
+    // its outbox could hold events nobody else can see.
+    const r = await call('GET', `${urls[s as keyof typeof urls]()}/admin/health`, { token: reviewer, timeoutMs: 10_000 }).catch(() => ({ status: 0, body: null }));
+    if (r.status === 200) backlog += r.body.outboxBacklog;
+    else unanswered.push(s);
+  }
+  return { ready, sampled, held, backlog, unanswered };
+}
+
+/** Readings where the old check (sampled counts and outboxes only) would have said "idle" while
+ *  messages were in fact ready or held: evidence for why scenario 9 once checked too early. */
+export const settleEvidence = { readings: 0, staleZeros: 0, worstHeld: 0, worstReady: 0 };
+function noteEvidence(r: SettleReading): void {
+  settleEvidence.readings++;
+  if (r.sampled === 0 && r.backlog === 0 && (r.ready > 0 || r.held > 0)) {
+    settleEvidence.staleZeros++;
+    settleEvidence.worstHeld = Math.max(settleEvidence.worstHeld, r.held);
+    settleEvidence.worstReady = Math.max(settleEvidence.worstReady, r.ready);
+  }
+}
+
+const calmReading = (r: SettleReading) => r.ready === 0 && r.sampled === 0 && r.held === 0 && r.backlog === 0 && r.unanswered.length === 0;
+
+/** Settled = no message ready, held by a consumer, in retry or counted by the broker, and no unpublished
+ *  outbox row in any running service, seen 7 times in a row (about 2.8 s). */
 export async function waitSettled(reviewer: string, timeoutMs = 600_000): Promise<void> {
+  const services = await running(SERVICES);
   let calm = 0;
+  let last: SettleReading | undefined;
   await waitFor(
     'queues and outboxes to drain',
     async () => {
-      const qs = await queues();
-      const busy = qs.filter((q) => !q.name.endsWith('.dlq')).reduce((n, q) => n + q.messages + (q.messages_unacknowledged ?? 0), 0);
-      let backlog = 0;
-      for (const s of await running(SERVICES)) backlog += (await ok(`GET`, `${urls[s]()}/admin/health`, { token: reviewer })).outboxBacklog;
-      calm = busy === 0 && backlog === 0 ? calm + 1 : 0;
-      // Quiet for 7 polls in a row (about 2.8 s): longer than the broker's 1 s statistics
-      // interval, so a message between an outbox and its queue cannot hide behind a stale zero.
+      last = await settleReading(reviewer, services);
+      noteEvidence(last);
+      calm = calmReading(last) ? calm + 1 : 0;
       return calm >= 7;
     },
     timeoutMs,
     400,
-  );
+  ).catch((e) => {
+    throw new Error(`${(e as Error).message}; last reading ${JSON.stringify(last)}`);
+  });
 }
 
 export async function deadLetters(): Promise<number> {
