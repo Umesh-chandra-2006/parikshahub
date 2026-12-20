@@ -127,6 +127,8 @@ Build decisions are recorded in `docs/solution.md` section 2 (items 11 and 13 to
 - Scenarios 4 and 13 are proven at 20,000 (cards; recipients), not 9 lakh: open question 32 in `docs/solution.md`.
 - Scenario 6 failed once (CI run 50529644141, 4816225): one candidate's place in the card queue rose once. Not seen in the tagged run; cause not found: open question 33.
 - **Found 20 Dec about 09:10 IST (document check, no code changed):** a conflicting sheet image (decision 20) is kept as an open row in scanning's `conflicts` table and alerted, but nothing lets a person resolve it; the first image stays the one scored. Recorded in `docs/solution.md` section 7; not built (features frozen).
+- **Found 20 Dec about 09:55 IST: the live site's audit service holds 0 events.** The demo data there was loaded on 19 Dec at about 21:33 IST (16:03 UTC), and the audit container on that machine first started at 03:28 IST on 20 Dec; later rebuilds kept the demo data, so audit never received its events. Not a code fault (scenario 18 proves audit in CI run 50533467484), but trace and history lookups on the live site show nothing until the demo data is reloaded (`DEMO_SCALE=1500 DEMO_RESET=1 bash scripts/deploy-local.sh`).
+- **Found 20 Dec: `GET /admin/history` on audit requires `types`**, while `docs/openapi.yaml` listed it as optional. The document now says required; the code is unchanged.
 - `seed-demo` gives up after its settle limit on a slow machine instead of waiting on; on the owner's machine its last step was done by hand (see Blocked).
 
 ## Local machine (measured 19 Dec)

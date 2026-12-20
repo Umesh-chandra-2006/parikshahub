@@ -549,7 +549,7 @@ paths:
     get:
       summary: "Page through the audit copy of every event, optionally by type and aggregate (reviewer, service token)"
       parameters:
-        - { name: types, in: query, schema: { type: string }, description: comma-separated event types }
+        - { name: types, in: query, required: true, schema: { type: string }, description: comma-separated event types (required) }
         - { name: aggregateId, in: query, schema: { type: string } }
         - { name: after, in: query, schema: { type: integer } }
         - { name: limit, in: query, schema: { type: integer } }
