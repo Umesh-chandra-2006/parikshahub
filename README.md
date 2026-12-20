@@ -20,7 +20,15 @@ docker compose run --rm runner scenario 4 --seed 42  # admit cards with a card-w
 docker compose run --rm runner scenario all
 ```
 
-Open http://localhost:8080 for the web front end (candidate, staff and control room screens).
+Open http://localhost:8080 for the web front end (candidate, staff and control room screens). `/scenarios` shows every scenario's recorded result from CI run 50533467484 (bc08975, tag `v3-outstanding`): each check, the 10 invariants, scale, seed and timing, with the recorded output played back. It is a recording, not a live run (a scenario resets the platform's data); `node scripts/record-scenarios.mjs <run id> [tag]` rewrites it from GitHub's public API.
+
+Load test (k6, result lookups at 300 a second for 60 s, after `seed-demo`; the same command CI runs):
+
+```bash
+docker run --rm --network host -v "$PWD/load:/load" -e PASSWORD=dev-only-demo grafana/k6:0.57.0 run /load/results.js
+```
+
+On Docker Desktop (Windows, macOS), where `--network host` does not reach the host, drop it and add `-e RESULTS_URL=http://host.docker.internal:8087 -e LOGIN_URL=http://host.docker.internal:8081/auth/login`. Measured results are in `docs/operations.md`.
 
 Built scenarios: all 18 from the brief, and 19 (random sequences). Default scales: scenario 1, 20 applicants paying at once; 2, 900,000 applicants; 3, 30,000 candidates (the cancelled centre holds about 900); 4, 20,000 admit cards; 5, 10,000 cards; 6, 20,000 cards generated while 2,000 candidates check and download theirs; 7, 2,000 sheets; 8, 10,000 sheets of which 3,000 go to people; 9, 12,000 objections; 10, 11, 12, 14, 15 and 18, 3,000 candidates; 13, 20,000 SMS recipients; 16, 2,000 sheets; 17, 2,000 sheets; 19, four random sequences at 600 candidates. Use `--scale` to change them.
 

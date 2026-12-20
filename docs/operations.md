@@ -91,6 +91,12 @@ This is a scaled-down test on one CI runner: one candidate's lookup repeated, no
 | After all quick scenarios, 28 containers: Postgres 202 MiB, RabbitMQ 182 MiB, MinIO 107 MiB, Redis 5 MiB, each Node process 25 to 57 MiB; about 1.5 GiB in all | CI run 50502349210, commit 6ebc00f, after scenarios run with seed 42 |
 | After scenarios 18, 15 and 17, 30 containers (with audit and scan-worker-v2): Postgres 193 MiB, RabbitMQ 183 MiB, MinIO 87 MiB, audit 37 MiB, each Node process 20 to 48 MiB | CI run 50519521131, commit 7c715fd, after scenarios run with seed 42 |
 
+## Rough monthly cost
+
+**Today: 0 rupees.** The live site runs on the owner's own machine behind a free Cloudflare quick tunnel (no account), and CI runs on GitHub Actions' free minutes for public repositories. Nothing is paid.
+
+**One cloud server, an estimate (not measured):** everything measured so far ran on one GitHub-hosted `ubuntu-latest` runner (4 vCPUs, 16 GB for public repositories), including the 9-lakh allocation (scenario 2) and 20,000 admit cards in 147 s (scenario 4), both in CI run 50533467484 with seed 42; after the quick scenarios the platform used about 1.5 GiB across 28 containers (CI run 50502349210, commit 6ebc00f). For admit-card release and result day, twice that machine leaves room for more workers: a Hetzner CCX33 (8 dedicated vCPUs, 32 GB) is listed at about EUR 138.49 a month in Germany, before VAT, plus EUR 0.50 for an IPv4 address. That price was read on 20 Dec 2026 from comparison sites, not Hetzner's own page, after Hetzner's June 2026 price rise, so check it before relying on it. Answer-sheet image storage, backups, and the SMS and WhatsApp vendors' message charges are not included: their sizes and prices were not measured. At the brief's volumes, message charges (about 1.8 lakh SMS and 7.2 lakh WhatsApp messages per result-day notice) are likely to cost more than the server.
+
 ## Not measured yet
 
-Scenario 4 (admit cards) and scenario 13 (notifications) at 9 lakh: both are proven at 20,000 only (CI, seed 42); the 9-lakh runs are `workflow_dispatch` inputs (`scale4`, `scale13`) that have not been run. Also peak memory during a run, and the cost of a cloud deployment.
+Scenario 4 (admit cards) and scenario 13 (notifications) at 9 lakh: both are proven at 20,000 only (CI, seed 42); the 9-lakh runs are `workflow_dispatch` inputs (`scale4`, `scale13`) that have not been run. Also peak memory during a run, and the cost of a cloud deployment (only estimated above).
