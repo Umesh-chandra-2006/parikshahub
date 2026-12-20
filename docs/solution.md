@@ -1,6 +1,6 @@
 # ParikshaHub: solution document
 
-Status: **Minimum level (modules M0 to M5)**. Each section grows with the build. Scenario results are in the table near the end, and every number there is a measured one with its scale.
+Status: **Outstanding level (modules M0 to M8), tag `v3-outstanding` on bc08975**, every scenario passing in CI run 50533467484. Features are frozen. Scenario results are in the table near the end, and every number there is a measured one with its scale.
 
 ## 1. Requirements derived from the brief
 
@@ -209,6 +209,7 @@ Not yet measured: scenarios 4 and 13 at the full 9 lakh (both proven at 20,000 o
 - Every service uses the same MinIO login. Buckets are separate per service, and each service opens only its own, but the store does not enforce it. Per-service MinIO users are the fix.
 - Scoring knows only the sheets scanning has announced. Since scenario 15 every sheet waits for its candidate's attendance, but a present candidate whose sheet never arrives is not yet reported.
 - The hub simulator keeps its state in memory, like the gateway simulator.
+- A conflicting image (a different image for a sheet already held, decision 20) is stored in scanning's `conflicts` table with status `open` and raises an alert, but no route or screen lets a person resolve it; the first image stays the one scored. Found in a document check on 20 Dec, after the feature freeze; not built.
 - The test-first rule: the Phase 2 scenario tests were committed and failed in CI before the services were pushed, but they failed because the services did not exist, not on a functional assertion. In Phase 4 only scenario 15 was run test first (it failed on its assertions); 18, 17, 14, 8 and 6 were written together with their code.
 
 ## 8. Use of AI

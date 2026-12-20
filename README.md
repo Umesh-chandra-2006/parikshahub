@@ -97,7 +97,7 @@ bash scripts/deploy-local.sh --stop
 
 On the live site every role's password is `pariksha-demo-2026`, and the demo candidate is `SSRB260000001`.
 
-**Live URL:** https://marked-funny-bomb-treatments.trycloudflare.com (rebuilt Sun 20 Dec 2026, about 03:30 IST, on the tagged code (commit 7406640, same code as bc08975) on the owner's machine, keeping its data and its tunnel; 1,500 demo candidates; the demo candidate's login, ready admit card and provisional result checked through this URL then). A quick-tunnel URL changes whenever the tunnel restarts, and the site is up only while that machine runs it; if this link does not answer, the platform is down or has a new URL. The video link will be added here.
+**Live URL:** https://marked-funny-bomb-treatments.trycloudflare.com (rebuilt Sun 20 Dec 2026, about 03:30 IST, on the tagged code (commit 7406640, same code as bc08975) on the owner's machine, keeping its data and its tunnel; 1,500 demo candidates; the demo candidate's login, ready admit card and provisional result checked through this URL then, and again on 20 Dec at about 09:00 IST). A quick-tunnel URL changes whenever the tunnel restarts, and the site is up only while that machine runs it; if this link does not answer, the platform is down or has a new URL. The video link will be added here.
 
 ## Documents
 

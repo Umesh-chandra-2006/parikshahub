@@ -57,4 +57,6 @@ Status: `todo`, `doing`, `done`, `blocked`. "done" means proven by a passing tes
 - done: k6 load test (in CI since Phase 3), operations document (7f90d7e), solution document results table, fresh-clone check (CI deploy-check from a clean clone, run 50533467484), live URL (README)
 - done (20 Dec, about 03:20 to 04:00 IST): Phase 5 checks: latest CI run on main (50533467484, bc08975) still green in all five jobs; documents reread for stale or unsourced numbers (operations.md file name `.env.deploy`, seed on every row, README memory section with runs and the current 30-container limit total, solution.md section 7 stale M7 item, open questions 32 and 33); demo site rebuilt on the tagged code
 - written, not built: open questions 32 (scenarios 4 and 13 proven at 20,000, not 9 lakh) and 33 (one rise in queue place in scenario 6, run 50529644141) in `docs/solution.md` section 2
+- done (20 Dec, about 09:00 IST): pre-submission check 1: CI 50533467484 still latest and green; live URL answers (login, card, result); stale status lines fixed in solution.md and events.md; conflict-resolution gap recorded in solution.md section 7
+- todo: final live-URL check shortly before 16:00 IST
 - todo: video link in README (the owner records it)

@@ -6,7 +6,7 @@ Paste everything below the line into a new Claude Code session opened in the rep
 
 Continue building ParikshaHub, my take-home assessment, in this repository. The assessment brief PDF is in the repo folder but not committed. It is the source of truth, and wins over the plan wherever they conflict. My answers to the setup questions are already recorded in `docs/build/PROGRESS.md` under "Decisions". Do not ask them again.
 
-**Deadline:** feature freeze Sunday 20 Dec 2026, 12:30 pm IST; submission by 4:00 pm IST. Features are frozen already: Phase 5 checks were done on 20 Dec at about 04:00 IST. Check the time (IST) first. Documents and deployment are never given up for features.
+**Deadline:** feature freeze Sunday 20 Dec 2026, 12:30 pm IST; submission by 4:00 pm IST. Features are frozen already: Phase 5 checks were done on 20 Dec at about 04:00 IST, and a pre-submission check (CI, live URL, documents) at about 09:00 IST. Check the time (IST) first. Documents and deployment are never given up for features.
 
 **1. Read first.** Read `CLAUDE.md`, everything in `docs/build/`, `docs/solution.md`, `docs/operations.md` and `git log --oneline`.
 

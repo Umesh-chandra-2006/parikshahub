@@ -1,6 +1,6 @@
 # Events and queues
 
-Status: covers modules M0 to M7 (applications, payments, allocation, admit cards, scanning, scoring, results read model, notifications and objections).
+Status: covers modules M0 to M8 (applications, payments, allocation, admit cards, scanning, scoring, results read model, notifications and objections, audit; M8 additions are listed at the end).
 
 ## Broker layout
 
@@ -29,7 +29,7 @@ Status: covers modules M0 to M7 (applications, payments, allocation, admit cards
 }
 ```
 
-Consumers check the envelope with a schema. Version handling (old and new shapes side by side) is added in module M8, scenario 17.
+Consumers check the envelope with a schema. Version handling (old and new shapes side by side) was added in module M8, scenario 17 (see "Added in M8").
 
 ## Catalogue
 
@@ -51,7 +51,7 @@ Consumers check the envelope with a schema. Version handling (old and new shapes
 | `cards.issued` | 1 | card-worker | results-projector (`results.projector`) | `cards: [cardId, candidateId, version, centreId, shift, centreCode, district, seatNo, applicationNo, qrTokenSha256]` (the last five added in M6; a hash of the QR token, never the token) |
 | `cards.superseded` | 1 | admit-cards | results-projector | `reason, cards: [cardId, candidateId, version]` |
 | `sheet.received` | 1 | scanning (first upload of a sheet) | scan-worker (`scan-worker.sheets`, prefetch 8), scoring-worker (`scoring-worker.sheets`) | `sheetId, candidateId, shift, imageKey, sha256` |
-| `sheet.conflict` | 1 | scanning (different image for a held sheet) | none yet (review queue in M8) | `sheetId, candidateId, shift, hubId, batchId, seq` |
+| `sheet.conflict` | 1 | scanning (different image for a held sheet) | audit (copy only); no other consumer: scanning raises a `sheet-conflict` alert in the same request and keeps the different image as an open conflict; the first image is never replaced | `sheetId, candidateId, shift, hubId, batchId, seq` |
 | `scan.batch.completed` | 1 | scanning | none yet | `hubId, batchId, shift, centreId, sheets` |
 | `sheet.read` | 1 | scan-worker; scanning (a person's review, scenario 8) | scoring-worker (`scoring-worker.sheets`, prefetch 16) | `sheetId, candidateId, shift, imageKey, sha256, answers` (150 characters: A-D, `-` blank, `*` several marks) |
 | `sheet.read` | 2 | scan-worker-v2 (`SHEET_READ_VERSION=2`); scanning if set to 2 | same | `sheetId, candidateId, shift, image: { key, sha256 }, marks[150]` (the letters marked at each question: `''` blank, `AC` two marked). Read through `src/lib/event-versions.ts` |
