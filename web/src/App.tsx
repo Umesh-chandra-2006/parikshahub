@@ -3,6 +3,7 @@
 // calls the public APIs; the services enforce who may see what.
 import { useEffect, useState, type ReactNode } from 'react';
 import { api, download, saveSession, session, type Session } from './api';
+import { Scenarios } from './Scenarios';
 
 const SERVICES = ['payments', 'allocation', 'admit-cards', 'scanning', 'scoring'];
 
@@ -201,6 +202,14 @@ function Landing({ onLogin }: { onLogin: (s: Session) => void }) {
           <div><b>5. Result</b><span>Rank, marks and trace</span></div>
         </div>
       </div>
+      <a className="callout" href="/scenarios">
+        <div className="callout-mark">✓</div>
+        <div>
+          <b>All 19 scenarios passed in one recorded CI run</b>
+          <span>Payments, 9 lakh allocation, admit cards with a killed worker, scanning, scoring, objections, notifications, corrections and more, with all 10 invariants after each one.</span>
+        </div>
+        <span className="callout-go">See the recorded results →</span>
+      </a>
       <div className="grid-2">
         <Login onLogin={onLogin} />
         <Apply />
@@ -684,7 +693,9 @@ export function App() {
   const verify = /^\/verify\/(.+)$/.exec(path);
   const logout = () => (saveSession(null), setS(null));
   let body: ReactNode;
+  const scenarios = path === '/scenarios';
   if (verify) body = <Verify token={decodeURIComponent(verify[1])} />;
+  else if (scenarios) body = <Scenarios />;
   else if (!s) body = <Landing onLogin={(x) => (saveSession(x), setS(x))} />;
   else if (s.role === 'candidate') body = <Candidate />;
   else if (s.role === 'controller') body = <Controller />;
@@ -701,7 +712,7 @@ export function App() {
   else if (s.role === 'reviewer') body = (<><ControlRoom /><div style={{ height: 26 }} /><PageHead title="Controller tools" /><Controller /></>);
   else if (s.role === 'department') body = <Department token={s.token} />;
   else body = <Card title="Signed in"><p className="note">No screen is set up for this role.</p></Card>;
-  const page = s && !verify ? PAGE[s.role] : undefined;
+  const page = s && !verify && !scenarios ? PAGE[s.role] : undefined;
   return (
     <>
       <header className="top">
@@ -712,6 +723,10 @@ export function App() {
             <small>Recruitment examination portal</small>
           </a>
           <div className="spacer" />
+          <nav className="topnav">
+            <a href="/" className={!scenarios && !verify ? 'active' : ''}>{s ? 'My dashboard' : 'Home'}</a>
+            <a href="/scenarios" className={scenarios ? 'active' : ''}>Scenario results</a>
+          </nav>
           {s && (
             <div className="who">
               <span className="chip">{ROLE_NAMES[s.role] ?? s.role}</span>
