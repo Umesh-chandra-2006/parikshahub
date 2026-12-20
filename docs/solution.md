@@ -175,6 +175,8 @@ Status: **Outstanding level (modules M0 to M8), tag `v3-outstanding` on bc08975*
 
 Every number here comes from a run of the scenario runner. Nothing is copied from the plan.
 
+**After the tag:** the web front end changed (179b0ca, 801b810; no service or worker code) and both commits passed every scenario again, CI runs 50577783296 and 50578636107, seed 42.
+
 **All scenarios, one commit:** CI run 50533467484 at commit bc08975 (tag `v3-outstanding`) passed every scenario below, all 10 invariants after each (or N/A where nothing applies), at the scales listed, seed 42, with all five jobs green. The rows give the first or most detailed passing run of each.
 
 | Scenario | Status | Scale | Seed | Where measured |

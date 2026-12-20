@@ -58,5 +58,8 @@ Status: `todo`, `doing`, `done`, `blocked`. "done" means proven by a passing tes
 - done (20 Dec, about 03:20 to 04:00 IST): Phase 5 checks: latest CI run on main (50533467484, bc08975) still green in all five jobs; documents reread for stale or unsourced numbers (operations.md file name `.env.deploy`, seed on every row, README memory section with runs and the current 30-container limit total, solution.md section 7 stale M7 item, open questions 32 and 33); demo site rebuilt on the tagged code
 - written, not built: open questions 32 (scenarios 4 and 13 proven at 20,000, not 9 lakh) and 33 (one rise in queue place in scenario 6, run 50529644141) in `docs/solution.md` section 2
 - done (20 Dec, about 09:00 IST): pre-submission check 1: CI 50533467484 still latest and green; live URL answers (login, card, result); stale status lines fixed in solution.md and events.md; conflict-resolution gap recorded in solution.md section 7
+- done (20 Dec, owner asked): web front end redesign (179b0ca) and recorded scenario results page `/scenarios` (801b810); both green in CI (runs 50577783296, 50578636107); live site updated about 10:25 IST, same URL
+- done: documents: load test command in README, rough monthly cost in operations.md, department webhook verification in events.md, audit history `types` required in openapi.yaml
+- todo: owner records the video (scenario 4 run live wipes the demo data), then reload demo data: `DEMO_SCALE=1500 DEMO_RESET=1 bash scripts/deploy-local.sh`
 - todo: final live-URL check shortly before 16:00 IST
 - todo: video link in README (the owner records it)
